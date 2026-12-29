@@ -1,0 +1,490 @@
+---
+title: "AI 系统性能工程（2）"
+author: "Zerohertz（原文）"
+date: "2026-12-29"
+lang: zh-CN
+categories: [AI 系统, GPU, 性能优化]
+---
+
+原文：Zerohertz，[AI Systems Performance Engineering (2)](https://zerohertz.github.io/ai-sys-perf-eng-2/)。本文是作者的读书笔记译文，不是书籍原文。
+
+## 导言
+
+Chris Fregly 的《AI Systems Performance Engineering》[1] 第 3 章讲怎样为 GPU 调整操作系统、容器运行时和 Kubernetes。以前在 Kubernetes 上跑 GPU 时零零散散动过的设置，大半都能在这一章找到。
+
+NUMA 绑核、大页、MIG，我以前都是用到才查，配完就继续干活。这回从 CPU、驱动、容器一路看到编排器，才把每个设置属于哪一层、针对什么瓶颈理顺。
+
+## 第 3 章：面向 GPU 环境的操作系统、Docker 与 Kubernetes 调优
+
+GPU 代码和库写得再好，也可能被系统瓶颈拖住。再快的 GPU，速度也受限于它所处的环境能多快地送来数据和指令。
+
+本章先过一遍 GPU 软件栈，再看 NUMA 亲和性、大页等 CPU 和内存设置，接着看 persistence mode、MPS、MIG 等驱动选项，最后来到容器运行时和 Kubernetes。
+
+### 操作系统
+
+GPU 服务器通常运行 Ubuntu Server LTS 或 Red Hat 系列发行版，配上支持当前 GPU 的内核。NVIDIA 驱动通过内核模块暴露 `/dev/nvidia0`、`/dev/nvidia1` 等设备文件，另有驱动控制用的 `/dev/nvidiactl`、统一虚拟内存用的 `/dev/nvidia-uvm`，以及负责模式设置和缓冲管理的 `/dev/nvidia-modeset`。
+
+操作系统管着 CPU 调度、内存、网络和存储，都可以围绕 GPU 吞吐量调优。首要原则是不让系统挡住 GPU 工作。例如关闭 swap，或将 `vm.swappiness` [2] 设为 0，以免负责喂数据的主机内存被换出到磁盘，数据供给就此受制于磁盘速度。
+
+专用 GPU 服务器还可以运行几个守护进程：NVIDIA Persistence Daemon [3] 即使没有 GPU 任务也保持驱动和设备状态；Fabric Manager [4] 管理 GPU 互联拓扑；DCGM [5][6] 采集数据中心 GPU 的状态指标。
+
+### NVIDIA 软件栈
+
+运维一个多 PFLOPS 的集群，写 PyTorch 代码只是最上面的一层。越往下越接近硬件，每层都可能影响性能。
+
+| 层次 | 组件 |
+| --- | --- |
+| 框架与 DSL | PyTorch [7]、OpenAI Triton [8][9]、Warp [10][11] |
+| SDK | RAPIDS [12][13]、CUDA-Q [14][15] |
+| 领域专用库 | cuPyNumeric [16][17]、cuDNN Python [18] |
+| 加速库 | CUDA Parallel [19]、nvmath-python [20][21]、cuBLAS [22] |
+| 通信库 | mpi4py [23][24]、nvshmem4py [25][26] |
+| 设备侧库 | CUDA Cooperative [19]、nvmath-python [20][21] |
+| 内核编写 | CUDA C++/Python [27][28][29]、cuTile [30]、CUTLASS [31] |
+| 编译器栈 | nvcc [32]、NVVM/LLVM [33]、PTX [34] |
+| 主机运行时和工具 | CUDA Runtime [32]、cuda.core [27][35]、Nsight [36] |
+
+下面还有 NVIDIA GPU 驱动和硬件。
+
+#### GPU 驱动
+
+驱动连接 Linux 和 GPU，负责显存分配、GPU 核心任务调度，以及面向多用户的设备分割。新驱动经常带来性能改进，也提供对新 GPU 架构和 CUDA 功能的支持。随驱动安装的 `nvidia-smi` [37] 可查温度、利用率、ECC 状态，也能调整 persistence mode 等设备模式。
+
+#### CUDA Toolkit 与运行时
+
+驱动上面是 CUDA Toolkit [32]。`nvcc` 编译 CUDA C++ 内核，编译后的程序链接 CUDA Runtime（`cudart`），由运行时与驱动交互，分配内存、提交工作。Toolkit 生态中还有处理神经网络原语的 cuDNN [38]、处理线性代数的 cuBLAS [22] 和用于多 GPU 通信的 NCCL [39][40]。应选支持 GPU compute capability 的 Toolkit，才能用上针对该 GPU 的编译优化和库。
+
+#### 跨 GPU 世代的 CUDA 兼容性
+
+CUDA 二进制中可同时嵌入 PTX 中间表示和面向具体架构的机器码。同一个源文件里既可能有在 CPU 跑的主机代码，也有在 GPU 跑的设备代码；nvcc 会把它们分流。
+
+| 类型 | 执行设备 | 示例 | 编译路径 |
+| --- | --- | --- | --- |
+| 主机代码 | CPU | `main()`、内存分配、内核启动 | gcc 或 clang → x86 或 ARM |
+| 设备代码 | GPU | `__global__`、`__device__` 函数 | nvcc → PTX → ptxas → SASS（CUBIN） |
+
+PTX 是虚拟指令集，GPU 并不直接执行它。GPU 执行的是具体架构的 SASS；因为 PTX 没有绑定到某一代的物理指令集，后续仍可重新翻译。
+
+```{mermaid}
+flowchart LR
+    src["CUDA 程序"] --> nvcc
+    nvcc --> ptx["PTX：虚拟 ISA"]
+    nvcc --> host["主机代码：x86 或 ARM"]
+    ptx --> ptxas --> cubin["CUBIN / SASS：特定架构"]
+    ptx --> fat["Fatbinary：PTX 与 CUBIN"]
+    cubin --> fat
+    fat --> chk{"有当前 GPU 可用的 CUBIN？"}
+    chk -->|有| gpu["在 GPU 上执行"]
+    chk -->|无| jit["驱动将 PTX JIT 编译"] --> gpu
+```
+
+如果有适用的 CUBIN，可以直接执行；否则只要有适用的 PTX，驱动就可以在运行时编译出目标 GPU 的机器码，提供前向兼容。CUBIN 本身的兼容范围有限，不能假定新一代 GPU 一定能跑旧架构 CUBIN。PTX 和 SASS 也不是两条独立生成的路径：nvcc 先生成 PTX，`ptxas` [41] 再转为特定架构的 SASS；JIT 则把后一步留到运行时。
+
+Fatbinary（也写作 fatbin）就是嵌在程序中的容器，可以装多份架构对应的 CUBIN，并保留 PTX。因此部署时建议同时包含当前 GPU 的 SASS 和用于前向兼容的 PTX [42]。
+
+#### C++ 与 Python CUDA 库
+
+CUDA Toolkit 的库大多用 C++ 写，但 Python 的选择越来越多：CUDA Python [27] 提供底层驱动和运行时接口，cuPyNumeric [16][17]、CuTe DSL [43][44]、cuTile [30]、CuPy [45][46] 支持数组或分块计算，NVIDIA Warp [10][11] 则让人用 Python 写 GPU 内核。CUTLASS [31] 本身是 C++ 模板库，而不是普通 Python 库。
+
+cuTile 把大矩阵拆为小块处理；cuPyNumeric 可以用 `import cupynumeric as np` 替换 NumPy 导入。这些工具的共同目标是降低 Python 开发者使用 CUDA 的门槛。OpenAI Triton [8][9] 虽不是 NVIDIA 的库，但也提供编写自定义 GPU 内核的 Python DSL，并且已集成到 PyTorch 编译后端，协助自动优化与融合运算。
+
+#### PyTorch 和更高层的 AI 框架
+
+PyTorch [7]、TensorFlow [47][48]、JAX [49][50]、Keras [51][52] 都在 CUDA 上提供深度学习接口。本书主要讲 PyTorch 图优化和 `torch.compile` [53]，包括 TorchDynamo [54][55]、AOT Autograd [56]，以及 TorchInductor [57] 或 XLA [58][59] 等后端。常用的 TorchInductor 会使用 Triton。
+
+一次 Python 张量运算，底下可能是一连串 CUDA Runtime 和库调用，例如矩阵乘法走 cuBLAS。OS、驱动、Toolkit、CUDA 库、PyTorch 都配合起来，才能让 GPU 忙于训练或推理，而不老是在等 CPU、内存、磁盘或别的 GPU。系统调优容易被模型优化抢去注意力，但仅调整 OS 就有可能拿到两位数百分比的收益，在大项目里相当于省下数万到数十万美元。
+
+### 为 GPU 调整 CPU 和操作系统
+
+GPU 利用率上不去，常见原因是 CPU 没及时送上任务。训练时，CPU 要读盘、分词、变换数据、准备下一批、派发 GPU 内核并协调线程和进程。主机变慢或调度不当，就会让昂贵的 GPU 空转。
+
+这一节从三个方向入手：用 CPU 亲和性降低跨 NUMA 流量，用内存策略避免远端内存访问，再找出 OS 自己制造的延迟。后台守护进程也可独立安排到别的核心。
+
+#### NUMA 感知与 CPU 绑核
+
+现代服务器有几十个 CPU 核，往往分成多个 NUMA（非一致性内存访问）节点。
+
+> NUMA 节点是对物理上彼此接近的 CPU、GPU、网卡和内存的逻辑分组。访问同节点资源通常比访问远端节点更快。
+
+![NUMA 拓扑](https://zerohertz.github.io/images/ai-sys-perf-eng-2/numa-topology.svg)
+
+节点 0 的 CPU 访问节点 1 的 GPU，要经过节点间链路。书中引用的内存实测 [60] 中，本地约 80 ns，跨节点约 139 ns，增长约 75%。Linux 自动 NUMA 平衡不是万能的，进程在节点之间迁移时仍可能访问远端内存。
+
+CPU 绑核是把进程限制在 GPU 所在 NUMA 节点的 CPU 上。`numactl` [61][62] 能同时设 CPU 与内存策略；按具体核心 ID 绑定可用 `taskset` [63]。已知 GPU 4 在节点 1 时，示例如下：
+
+```bash
+numactl --cpunodebind=1 --membind=1 python train.py --gpu 4
+```
+
+如果用多张 GPU，先从 `nvidia-smi topo -m` [37] 查看各卡的 CPU 和 NUMA affinity，再为各进程设置 CPU 与内存节点。原文用如下脚本说明这个流程；实际应根据本机拓扑输出取正确的列，并留意 `CUDA_VISIBLE_DEVICES` 会重新映射进程内的 GPU 编号。
+
+```bash
+#!/bin/bash
+for GPU in 0 1 2 3; do
+  NODE=$(nvidia-smi topo -m -i $GPU | awk '/NUMA Affinity/ {print $NF}')
+  numactl --cpunodebind=$NODE --membind=$NODE \
+    bash -c "CUDA_VISIBLE_DEVICES=$GPU python train.py --gpu $GPU"
+done
+```
+
+框架里也能绑。PyTorch `DataLoader` 的 `worker_init_fn` [64] 可在 worker 初始化时设置亲和性。书中约百行示例先通过 NVML [65][66] 查 GPU 节点，依次尝试 `nvmlDeviceGetNUMANodeId`、`nvmlDeviceGetCpuAffinity` 和 `/sys/bus/pci/devices/<PCI_ID>/numa_node`；然后从 `/sys/devices/system/node/node<N>/cpulist` 读核心列表，以 `psutil` [67][68] 设置 CPU 亲和性，并用 `libnuma` [61][69] 的 `numa_run_on_node` 和 `numa_set_preferred` 约束后续分配。即便策略通常可继承，也值得检查启动器或运行时有没有重设它，必要时由每个 worker 明确设置。
+
+`pin_memory=True` 和复制时的 `non_blocking=True` 有利于异步搬运，`persistent_workers=True` 能避免每轮重建 worker；缓冲区的 NUMA 归属仍取决于实际分配位置。不要在以 fork 启动的 worker 中调用 `torch.cuda.*`，子进程确需用 CUDA 时要用 spawn 或 forkserver [70]。若只需要 GPU 编号，用闭包或环境变量传给 worker 即可。
+
+减少跨 NUMA 访问和核心迁移，训练吞吐可能提高 5%–10%，抖动也可能下降。关闭 SMT（Intel 称超线程）有时更稳定，但是否有益要看负载。可用 `isolcpus` [71] 或 Kubernetes CPU 预留 [72] 把系统进程与训练、推理线程隔开。Grace Blackwell 的 NVLink-C2C 提供一致性，但 Linux 仍把 CPU DRAM 和 GPU HBM 看作不同的池，绑定到本地 Grace CPU 仍然有用。
+
+#### NUMA 友好的内存分配与页锁定
+
+默认分配多发生在执行 CPU 所在 NUMA 节点，但线程迁移或先分配后绑核都会留下远端内存。`numactl --membind` 用来约束实际分配在哪些节点。
+
+页锁定内存是另一回事：它让 OS 不能随意换出或移动页面，GPU 或 NIC 才能直接对这些页面做 DMA。锁页主机内存到 GPU 的复制可以比普通可分页内存快 2–3 倍。
+
+![页锁定内存与 DMA](https://zerohertz.github.io/images/ai-sys-perf-eng-2/pinned-memory.svg)
+
+GPUDirect RDMA [73] 让 InfiniBand 等网卡直接访问 GPU 显存，GPUDirect Storage [74] 则可让 NVMe 与 GPU 显存间的数据不必经过主机缓冲。可用 CUDA 示例 `bandwidthTest --memory=pinned` 和 `--memory=pageable` 实测差异。
+
+PyTorch `DataLoader(pin_memory=True)` 会把批次放进锁页 RAM，避免 `tensor.to(device)` 时临时锁页。批次越大，效果越明显，原文提到 10%–20% 的改善案例。也要留意用户可锁内存上限：看 `ulimit -l`，容器中则检查安全上下文或 Docker `--ulimit memlock`。大量锁页前要给足额度，否则分配会失败。
+
+#### 透明大页
+
+Linux 常用 4 KB 页。进程使用几十到几百 GB 时，管理数百万个小页很费劲。2 MB 甚至 1 GB 的大页 [75] 减少页表和缺页管理开销。TLB 是 CPU 的地址转换缓存；页越大，相同数量的表项覆盖的内存越多，TLB miss 就可能越少。
+
+原文估算吞吐改善约 3%–5%。THP（透明大页）可自动以 2 MB 页支撑大块分配；非常大的固定内存池也可以用 `vm.nr_hugepages` 或 `hugetlbfs` 显式配置，以换取更可预测的表现。不过，THP 的内存规整可能带来不确定停顿，对低延迟 LLM 推理尤其不利。
+
+| 负载 | 原文建议 |
+| --- | --- |
+| 吞吐优先的训练 | 尝试开启 THP |
+| 延迟优先的推理 | `transparent_hugepage=never` 或 `madvise` |
+| 多 rank 同时分配的分布式训练 | 视延迟敏感度决定，默认偏向关闭 |
+
+#### 调度器与中断亲和性
+
+数据流水线这类关键线程不宜频繁被抢占。通常 Linux 默认公平调度就够了，极端延迟敏感线程可考虑实时 FIFO 或 RR，但配错会饿死其他进程；已经独占核心时多半没必要。
+
+`cset` [76]、`isolcpus`、`nohz_full` [71] 和 cgroup cpuset 可帮助隔离核心。生产环境适合用 cgroup [77] 为任务区分 CPU 和内存亲和性，减少竞争和跨 NUMA 访问。中断也应尽量在 GPU、NIC 所在节点处理；否则会产生跨节点流量。必要时配置 `irqbalance` [78]，或通过 `/proc/irq/*/smp_affinity` 设置亲和掩码。
+
+#### 虚拟内存与交换
+
+主机数据有一部分被换出，性能就可能掉几个数量级，特别是需要大量 RAM 缓存数据的 GPU 程序。可用 `vm.swappiness=0` 减少交换，用 cgroup 隔离任务，或者在确认 RAM 足够后以 `sudo swapoff -a` 临时关闭 swap，否则可能触发 OOM killer。调整后用 `vmstat` 或 `free -m` 验证。
+
+需要大量锁页缓冲时也得看 `ulimit -l`。容器环境推荐通过 cgroup v2 管理 CPU 和内存，使 NUMA 与 no-swap 策略也能在容器里生效。
+
+#### 文件系统缓存与回写
+
+大训练任务经常为故障恢复写 checkpoint，大量写入填满页缓存时可能阻塞。可调 `vm.dirty_ratio` 和 `vm.dirty_background_ratio`，在允许缓存更多脏页与避免回写峰值之间找平衡。也可以在独立线程写入，或者用 PyTorch distributed checkpoint [79] 由各节点各写分片，加载时再组合。
+
+想避开页缓存可考虑 `O_DIRECT`；`io_uring` [80] 可用于异步 I/O，但并不自动绕过缓存。写完后也可用 `posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED)` [81] 提示内核回收这些缓存页。
+
+#### CPU 频率与 C-state
+
+默认节能模式会降频，让闲置核心进入睡眠，来活时需要额外唤醒。追求一致性时，可选择 performance governor：
+
+```bash
+cpupower frequency-set -g performance
+```
+
+ACPI 定义的 C0 是活跃状态，编号越高通常睡得越深、醒来更慢。比如加载线程在等待数据时核心进入 C6，几个微秒的唤醒延迟积累起来，也会让 GPU 出现等待气泡。服务器 BIOS 或 UEFI 往往有同时使用 performance governor 并限制深度 C-state 的高性能配置。
+
+#### 调整主机内存分配器
+
+GPU 忙着算当前批次，CPU 就该继续准备下一批。CPU 利用率不必高，但数据准备要稳定。换用 jemalloc [82][83] 或 tcmalloc [84] 可能减少不可预测的停顿。jemalloc 可以用多个 arena 降低锁竞争，启用后台回收，适当延长归还页面的时间：
+
+```bash
+export MALLOC_CONF="narenas:8,dirty_decay_ms:10000,muzzy_decay_ms:10000,background_thread:true"
+```
+
+tcmalloc 可扩大线程缓存，让小分配少碰全局锁和系统调用。原文示例：
+
+```bash
+export TCMALLOC_MAX_TOTAL_THREAD_CACHE_BYTES=$((512*1024*1024))
+export TCMALLOC_RELEASE_RATE=16
+```
+
+### GPU 驱动与运行时性能设置
+
+CPU 调完，接着看 GPU 驱动和运行时。多 GPU、多用户场景尤其值得讨论：既能减少启动开销，也能改善多种负载共用 GPU 的方式。
+
+#### GPU Persistence Mode
+
+没有应用使用 GPU 时，驱动可能释放部分设备状态。下次启动应用时要重新初始化，书里估计可能需要 1–2 秒。对常启停的训练任务或请求稀疏的推理服务，这就是实实在在的冷启动开销。运行 `nvidia-persistenced` [3]，可以在没有应用时也保持 GPU 就绪。可配置为随系统启动：
+
+```bash
+systemctl enable nvidia-persistenced
+```
+
+它不会提高算子速度，改善的是任务启动，代价可能是略高的空闲功耗。Kubernetes 中可借助 NVIDIA GPU Operator [85][86] 统一配置。
+
+#### MPS
+
+多个进程共用一张 GPU 时，默认可能分时间片运行。内核短而又间歇提交时，上下文切换和空隙都会拉低利用率。
+
+> MPS（多进程服务）[87] 让多个进程不必严格分时，只要 SM、Tensor Core 等资源有余，就可以在 GPU 上并行执行不同进程提交的内核。
+
+![MPS 的执行时序](https://zerohertz.github.io/images/ai-sys-perf-eng-2/mps-timeline.svg)
+
+例如，40 GB 卡上有四个各用 5–10 GB、只占约 30% 算力的推理任务。如果每次只让其中一个运行，剩余算力就可能浪费；MPS 能让一个作业等待访存时，另一个作业的内核补进来。原文给出两个各用约 40% 算力的进程，合在一起可达约 80%–90% 利用率的示意。`CUDA_MPS_ACTIVE_THREAD_PERCENTAGE=50` 可限制 client 可使用的执行资源，但不等于为它预留固定的 SM。
+
+MPS 不像 MIG 那样硬件隔离显存容量和故障域，显存压力或某些 GPU 错误可能影响其他客户端。单个程序已经用满 GPU 时，MPS 不会凭空增加算力。Kubernetes device plugin 的 time-slicing 是另一种选择：它允许多个 Pod 共享设备，但并不等同于 MPS 的内核重叠；追求吞吐可考虑 MPS，追求硬件隔离可考虑 MIG。
+
+#### MIG
+
+MIG（多实例 GPU）[88] 使用硬件虚拟化将 GPU 分割。开销较小，但空闲实例的资源不能随意借给其他实例。一张卡最多可切成七个实例，计算、显存、L2 及若干设备路径分别分配。
+
+![MIG 实例](https://zerohertz.github.io/images/ai-sys-perf-eng-2/mig-instances.svg)
+
+配置名中，`<X>g` 表示计算切片数，`<Y>gb` 表示所配 HBM 容量。例如以 132 个 SM 粗估，`1g` 对应约 19 个 SM；实际以设备配置为准。原文所列 B200 配置如下：
+
+| 配置 | 显存比例 | SM 比例 | L2 比例 | 复制引擎 | 实例数 |
+| --- | --- | --- | --- | --- | --- |
+| MIG 1g.23gb | 1/8 | 1/7 | 1/8 | 2 | 7 |
+| MIG 1g.45gb | 2/8 | 1/7 | 2/8 | 2 | 4 |
+| MIG 2g.45gb | 2/8 | 2/7 | 2/8 | 3 | 3 |
+| MIG 3g.90gb | 4/8 | 3/7 | 4/8 | 6 | 2 |
+| MIG 4g.90gb | 4/8 | 4/7 | 4/8 | 8 | 1 |
+| MIG 7g.180gb | 全部 | 全部 | 全部 | 16 | 1 |
+
+软件视角下，每个实例像一张独立 GPU，显存、SM 和引擎上下文有明确隔离。多个只需要十来 GB 的服务可以放在同一物理卡上。不过，切成七份只用一份，其他六份就闲置了。原文写作时也把 GPU 间 P2P 限制列为注意事项；具体支持范围取决于 GPU、驱动和 MIG 配置，不能假定可像整卡一样通过 NVLink 或 PCIe 通信。因此它更适合隔离独立工作负载，不宜直接套在高通信量的分布式训练或 MoE 专家并行上。
+
+#### GPU 时钟与 ECC
+
+GPU Boost 在功率和温度限制内自动调频。日常通常保留自动调频；做基准时锁频能减少前一个实验加热 GPU、后一个实验被限频带来的偏差。`nvidia-smi -lgc` 可锁核心频率，显存或应用时钟命令随设备支持而异，原文举的是 `-ac`。也可试验用 `nvidia-smi -pl` 略降功耗上限，在尽量不损失性能的同时减少发热和热降频。
+
+ECC 能纠正单比特错误并检测双比特错误。关闭 ECC 可能腾出少量空间或换来少量性能，但会丢掉错误保护。长训练或推理中，内存错误可能让任务退出，甚至悄悄损坏结果，建议保留数据中心 GPU 的默认设置。
+
+#### 显存超额分配、碎片与 OOM
+
+普通 GPU 显存分配不像主机 RAM 那样自动交换到磁盘，超额分配会报 OOM。框架策略也不同：TensorFlow 默认往往预留大量可见显存，可用 `TF_FORCE_GPU_ALLOW_GROWTH=true` 让分配按需增长；PyTorch 一般按需获取。
+
+CUDA Unified Memory [29] 可以按需把页面放到 CPU 或 GPU，并在 Hopper、Blackwell 等系统上通过硬件支持迁移页面。GPU 显存不够时可以把部分页面移到主机，但访问主机内存远慢于 HBM，适合作为保底，而不是性能方案。
+
+PyTorch 缓存分配器保留释放后的块，避免反复分配，可用 `PYTORCH_ALLOC_CONF`（旧名 `PYTORCH_CUDA_ALLOC_CONF`）[89] 调整行为。遇到 OOM 时，`torch.cuda.empty_cache()` 只能释放未使用的缓存块；用 `torch.cuda.memory_stats()` 和 `torch.cuda.memory_summary()` 比较已分配与已预留空间，可判断是不是碎片问题。Docker `--gpus` 只暴露设备，不限制显存；硬隔离用 MIG，MPS 的线程比例只限制部分计算资源。
+
+### GPU 容器运行时优化
+
+容器把 CUDA 和依赖版本固定下来。它与宿主机共享内核，CPU 和内存操作接近原生；NVIDIA Container Toolkit [90][91] 让容器直接访问 GPU。书中认为合理配置后与裸机的差距不到 2%，并以 Red Hat OpenShift 与 Kubernetes 环境的 MLPerf Inference v5.0 成绩 [92][93] 为例。
+
+#### NVIDIA Container Toolkit 与 CUDA 兼容性
+
+首先要匹配容器内的 CUDA 版本与主机驱动。主机驱动不能低于相应兼容要求 [94]。原文给出小版本兼容的大致下限，实际还要看新特性、PTX 等是否要求更高版本。
+
+| CUDA | Linux 主机驱动 |
+| --- | --- |
+| 13.x | R580 及以上 |
+| 12.x | R525 及以上 |
+
+旧驱动配过新的 CUDA Runtime 可能无法初始化。最省事的是选用 NGC [95] 或 Docker Hub 的 NVIDIA 基础镜像，其中运行时、cuDNN 和 NCCL 通常已经配套。
+
+#### NVIDIA Container Runtime
+
+启动时，运行时把宿主机的 NVIDIA 驱动库注入容器，不必把驱动烘进镜像。应用使用镜像里的 `libcudart.so` 等运行库，Toolkit 挂入宿主机的 `libcuda.so` 和 `libnvidia-ml.so`。GPU 内核并不经过额外的虚拟化层。除 Docker 外，Toolkit 也适用于 containerd [96][97] 和 Podman，包括使用 containerd 的 Kubernetes 环境。
+
+#### 避免容器 OverlayFS 开销
+
+容器和裸机的差异常落在 I/O。OverlayFS [98] 把只读镜像层与可写层叠在一起，读时要找出实际来自哪一层，修改镜像文件时则要先复制到可写层再写。训练会读取数据集、加载模型、写 checkpoint，不妨用 bind mount 将主机目录或网络文件系统直接挂入容器，绕开这条路径。
+
+```bash
+docker run -v /data/dataset:/mnt/dataset:ro ...
+```
+
+同理，数 TB 的数据集不要塞进镜像，重 I/O 也尽量不要落在容器的可写层。
+
+#### 缩小镜像，加快启动
+
+大镜像需要从网络拉取，启动就更慢。长达几小时甚至几个月的训练里，几分钟不一定重要，但去掉构建工具和临时文件，既省磁盘也能加快启动。HPC 环境也常用 Apptainer（此前称 Singularity）[99][100]，它不用常驻 root 守护进程，可以直接利用宿主文件系统。
+
+### 用 Kubernetes 做拓扑感知编排与网络优化
+
+NVIDIA device plugin [101] 把 GPU 通告成可调度资源。Pod 通过 `resources.limits` 请求 `nvidia.com/gpu` 后，插件会把对应设备提供给 Pod。NVIDIA GPU Operator [85][86] 管理驱动、插件和 Container Toolkit 的安装与生命周期，也提供 GPU Feature Discovery [102] 标签和 DCGM 监控。实际能否选到同 NUMA 节点或 NVLink 域的卡，取决于插件、拓扑策略和调度配置，不能仅凭有标签就假定会配对。
+
+默认调度只看卡数，不必然知道 GPU 0 和 GPU 1 是否在同一个 NUMA 或 NVLink 域。比如一台 8 卡服务器分成两个 4 卡 NVLink 域，一个 4 卡任务若各拿到两张，跨组流量便走较慢的路径。到了柜级约 130 TB/s 的 NVL72，跨域分散部署同样会削弱柜内高速互联的好处。
+
+#### Kubernetes Topology Manager
+
+Topology Manager [103] 在 kubelet 上协调 CPU、设备和内存资源的 NUMA 提示。多 GPU 工作负载可根据需求选 `best-effort`、`restricted` 或 `single-numa-node`，以减少跨 NUMA 访问。它不等于一个直接理解整个集群 NVLink 与 PCIe 拓扑的调度器；需要端到端拓扑放置时，通常还要配节点标签或扩展调度策略。
+
+#### Kubernetes 与 SLURM 的任务调度
+
+多节点部署必须协调任务放置。训练集群常见 SLURM [104][105]，推理集群常用 Kubernetes；Slinky [106] 尝试把两者结合。SLURM 也要正确描述 GPU 通用资源及 CPU 亲和性，否则调度器会把远近不同的卡当成一样。MIG 分区也可以作为独立资源调度。
+
+#### 在 Kubernetes 中请求 MIG 切片
+
+```yaml
+resources:
+  limits:
+    nvidia.com/mig-2g.45gb: "2"
+```
+
+这个 Pod 需要同一节点上两份可用的 `2g.45gb`，每份 45 GB，合计 90 GB 配额，不过不是一块连续显存；也不必然来自同一物理卡。按 132 个 SM 粗估，双切片实例约有 38 个 SM，两份约 76 个。Pod 不能跨节点，集群总量够但没有单节点同时满足时，仍会停在 `Pending`。因此切片大小要提前匹配常见负载。
+
+切换 MIG 配置涉及设备状态变更，是否要重置或重启取决于 GPU 代际及配置；不要期望调度器随任务即时切换。一般预先配置，由 GPU Operator MIG Manager 在重启或驱动重载后调和配置；也可按实际平台决定是否配合 persistence mode。
+
+#### 优化 Kubernetes 网络通信
+
+Pod 默认有自己的 IP，跨节点可能经过 overlay 或 NAT。原文给出的简便方式是 host networking：
+
+```yaml
+spec:
+  hostNetwork: true
+```
+
+容器使用宿主网络接口；MPI 不必逐 rank 做端口映射。如果安全策略不允许，则确认 CNI 能承载流量，配置正确的 `NCCL_SOCKET_IFNAME`，并按所用 NCCL 版本和集群策略放通握手所需端口。使用 RDMA 时，可用 Kubernetes RDMA device plugin [107] 暴露相应设备，并确认 NIC、驱动和容器路径支持 GPUDirect RDMA。
+
+#### 降低编排抖动
+
+kubelet、容器运行时与监控 agent 需要少量 CPU，通常不是训练的主要问题。真正容易引入抖动的是同一节点混跑训练与推理：别的容器突然耗用大量 CPU 或 I/O，会争抢资源。作者建议优先部署负载较同质的节点，排障和调优更容易。
+
+#### 提高资源保障
+
+用 requests 和 limits 明确资源需求。例如任务需要 16 核 CPU 和 64 GB RAM，可以把这些需求交给调度器；是否获得独占 CPU，还要看 CPU Manager 策略和 Pod 条件。cgroup 会执行相应限制，超额 CPU 可能被限流，超限内存可能触发 OOM。还要考虑其他 Pod 引发的网络或磁盘中断：能独占节点最好，否则应划好 CPU、内存和 I/O。
+
+#### 内存隔离与 OOM Killer
+
+不受约束的容器可能把宿主内存用光，触发交换甚至全局 OOM。训练或推理往往在主机 RAM 中保留大量数据，若成了 OOM 的候选对象，即便不是始作俑者也可能退出。作者建议内存上限留出实际余量，而不是卡着平均用量配置。
+
+| QoS 等级 | 条件 | 内存压力下通常的驱逐风险 |
+| --- | --- | --- |
+| BestEffort | 所有容器均未配置 CPU、内存请求和限制 | 最高 |
+| Burstable | 不满足另两类条件，但配置了部分资源请求或限制 | 居中 |
+| Guaranteed | 每个容器的 CPU、内存请求与限制分别相等 | 最低 |
+
+> 译注：原文把「只设 limit」列为 Burstable 的例子；Kubernetes 可能把未显式指定的 request 默认设成相应 limit，最终类别应看完整 Pod 配置和实际的 `status.qosClass` [108]。
+
+#### I/O 隔离
+
+不像 CPU 和内存，Kubernetes 默认不会为每个 Pod 自动做块 I/O 隔离。重 I/O 任务之间发生干扰时，可在节点层面用 cgroup v2 的 I/O 控制器或其他系统配置分配资源。容器也会继承宿主机的 CPU 频率策略；普通容器不能自行更改宿主的大页和 governor 等配置，应在基础 OS 镜像或节点运维流程中处理。
+
+### 本章要点
+
+- **保持数据局部性。** 把数据放在计算设备附近，例如用本地 NVMe 缓存减少远端 I/O。
+- **按拓扑绑定 CPU 和内存。** 用 `numactl`、`taskset` 把主机工作和 GPU 放到同一个 NUMA 节点。
+- **调好驱动与运行时。** Persistence mode 保持就绪，MPS 提供进程间重叠，MIG 提供硬隔离。
+- **预取并合并 I/O。** 用 DataLoader 的 `prefetch_factor` 和 `num_workers` 提前加载批次。
+- **加载数据时使用锁页内存。** `pin_memory=True` 有利于让数据传输与计算同时进行。
+- **优化内存搬运。** 区分锁页对 DMA 的作用和大页对地址转换的作用，减少复制成本。
+- **重叠通信与计算。** 边算边做梯度同步或数据暂存。
+- **调网络。** 多节点用 RDMA，并优化 MTU、TCP 缓冲和中断亲和性。
+- **用容器与编排保持一致。** 管理驱动、CUDA 库和应用依赖。
+- **压低容器开销。** 配好 CPU/GPU 亲和性、网络路径和资源隔离。
+- **调度时尊重拓扑。** 尽量把高速互联的 GPU 一起分给任务。
+- **让负载可以灵活扩展。** 编排层既要支持训练扩展，也要应对推理请求变化。
+- **持续小步调整。** 观察指标，按负载调亲和性、批次和预取。
+- **看完整技术栈。** 从操作系统到 GPU 运行时，任一层都可能挡住算力。
+
+### 小结
+
+再先进的 GPU 也会被周围环境拖慢。调整操作系统、容器运行时、编排系统和软件栈，是高性能 AI 系统的基础。Persistence mode 和 CPU 调度各自只是小改动，放大到大型集群，节省的时间和成本就很可观。模型继续变大，系统调优也会越来越重要。
+
+## 结语
+
+我曾间接接触 NUMA 和大页，也曾直接用过 MPS 和 MIG。这次对照文档重看，才更清楚它们分属不同层次：NUMA 绑核针对 CPU–GPU 路径，persistence mode 针对启动延迟，拓扑感知编排则帮助把任务放到合适的 GPU。下一篇会讲第 4 章，从计算与通信重叠、RDMA 和 NCCL，一直讲到 NIXL 与分离式推理。
+
+## 参考资料
+
+1.  [GitHub: cfregly/ai-performance-engineering](https://github.com/cfregly/ai-performance-engineering)
+2.  [Linux Kernel: Documentation for /proc/sys/vm/](https://docs.kernel.org/admin-guide/sysctl/vm.html)
+3.  [NVIDIA: Driver Persistence - Persistence Daemon](https://docs.nvidia.com/deploy/driver-persistence/persistence-daemon.html)
+4.  [NVIDIA: Fabric Manager User Guide](https://docs.nvidia.com/datacenter/tesla/fabric-manager-user-guide/)
+5.  [GitHub: NVIDIA/DCGM](https://github.com/NVIDIA/DCGM)
+6.  [NVIDIA: Data Center GPU Manager (DCGM) User Guide](https://docs.nvidia.com/datacenter/dcgm/latest/user-guide/index.html)
+7.  [GitHub: pytorch/pytorch](https://github.com/pytorch/pytorch)
+8.  [GitHub: triton-lang/triton](https://github.com/triton-lang/triton)
+9.  [OpenAI: Triton](https://triton-lang.org/)
+10.  [GitHub: NVIDIA/warp](https://github.com/NVIDIA/warp)
+11.  [NVIDIA: Warp](https://nvidia.github.io/warp/)
+12.  [GitHub: rapidsai](https://github.com/rapidsai)
+13.  [NVIDIA: CUDA-X for Data Science](https://developer.nvidia.com/topics/ai/data-science/cuda-x-for-data-science)
+14.  [GitHub: NVIDIA/cuda-quantum](https://github.com/NVIDIA/cuda-quantum)
+15.  [NVIDIA: CUDA-Q](https://developer.nvidia.com/cuda-q)
+16.  [GitHub: nv-legate/cupynumeric](https://github.com/nv-legate/cupynumeric)
+17.  [NVIDIA: cuPyNumeric Documentation](https://docs.nvidia.com/cupynumeric/)
+18.  [GitHub: NVIDIA/cudnn-frontend](https://github.com/NVIDIA/cudnn-frontend)
+19.  [GitHub: NVIDIA/cccl](https://github.com/NVIDIA/cccl)
+20.  [GitHub: NVIDIA/nvmath-python](https://github.com/NVIDIA/nvmath-python)
+21.  [NVIDIA: nvmath-python](https://docs.nvidia.com/cuda/nvmath-python/)
+22.  [NVIDIA: cuBLAS Documentation](https://docs.nvidia.com/cuda/cublas/)
+23.  [GitHub: mpi4py/mpi4py](https://github.com/mpi4py/mpi4py)
+24.  [mpi4py: MPI for Python](https://mpi4py.readthedocs.io/en/stable/)
+25.  [GitHub: NVIDIA/nvshmem](https://github.com/NVIDIA/nvshmem)
+26.  [NVIDIA: NVSHMEM Documentation](https://docs.nvidia.com/nvshmem/api/index.html)
+27.  [GitHub: NVIDIA/cuda-python](https://github.com/NVIDIA/cuda-python)
+28.  [NVIDIA: CUDA Python](https://nvidia.github.io/cuda-python/)
+29.  [NVIDIA: CUDA C++ Programming Guide](https://docs.nvidia.com/cuda/cuda-programming-guide/index.html)
+30.  [GitHub: NVIDIA/cutile-python](https://github.com/NVIDIA/cutile-python)
+31.  [GitHub: NVIDIA/cutlass](https://github.com/NVIDIA/cutlass)
+32.  [NVIDIA: CUDA Toolkit Documentation](https://docs.nvidia.com/cuda/)
+33.  [NVIDIA: NVVM IR Specification](https://docs.nvidia.com/cuda/nvvm-ir-spec/)
+34.  [NVIDIA: Parallel Thread Execution (PTX) ISA](https://docs.nvidia.com/cuda/parallel-thread-execution/)
+35.  [NVIDIA: cuda.core](https://nvidia.github.io/cuda-python/cuda-core/latest/)
+36.  [NVIDIA: Nsight Systems Documentation](https://docs.nvidia.com/nsight-systems/)
+37.  [NVIDIA: System Management Interface (nvidia-smi)](https://docs.nvidia.com/deploy/nvidia-smi/)
+38.  [NVIDIA: cuDNN Documentation](https://docs.nvidia.com/deeplearning/cudnn/latest/)
+39.  [GitHub: NVIDIA/nccl](https://github.com/NVIDIA/nccl)
+40.  [NVIDIA: NCCL User Guide](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/index.html)
+41.  [NVIDIA: CUDA Compiler Driver NVCC](https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/)
+42.  [NVIDIA: CUDA Compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/latest/)
+43.  [GitHub: NVIDIA/cutlass - CuTe DSL](https://github.com/NVIDIA/cutlass/tree/main/python/CuTeDSL)
+44.  [NVIDIA: CUTLASS Documentation](https://docs.nvidia.com/cutlass/)
+45.  [GitHub: cupy/cupy](https://github.com/cupy/cupy)
+46.  [CuPy](https://cupy.dev/)
+47.  [GitHub: tensorflow/tensorflow](https://github.com/tensorflow/tensorflow)
+48.  [TensorFlow](https://www.tensorflow.org/)
+49.  [GitHub: jax-ml/jax](https://github.com/jax-ml/jax)
+50.  [JAX Documentation](https://docs.jax.dev/en/latest/)
+51.  [GitHub: keras-team/keras](https://github.com/keras-team/keras)
+52.  [Keras](https://keras.io/)
+53.  [PyTorch: torch.compiler](https://docs.pytorch.org/docs/stable/torch.compiler.html)
+54.  [GitHub: pytorch/pytorch - torch/\_dynamo](https://github.com/pytorch/pytorch/tree/main/torch/_dynamo)
+55.  [PyTorch: TorchDynamo Overview](https://docs.pytorch.org/docs/stable/torch.compiler_dynamo_overview.html)
+56.  [GitHub: pytorch/pytorch - torch/\_functorch](https://github.com/pytorch/pytorch/tree/main/torch/_functorch)
+57.  [GitHub: pytorch/pytorch - torch/\_inductor](https://github.com/pytorch/pytorch/tree/main/torch/_inductor)
+58.  [GitHub: openxla/xla](https://github.com/openxla/xla)
+59.  [OpenXLA: XLA](https://openxla.org/xla)
+60.  [Frank Denneman: Sub-NUMA Clustering](https://frankdenneman.ai/2022-09-21-sub-numa-clustering/)
+61.  [GitHub: numactl/numactl](https://github.com/numactl/numactl)
+62.  [Linux man-pages: numactl(8)](https://man7.org/linux/man-pages/man8/numactl.8.html)
+63.  [Linux man-pages: taskset(1)](https://man7.org/linux/man-pages/man1/taskset.1.html)
+64.  [PyTorch: torch.utils.data](https://docs.pytorch.org/docs/stable/data.html)
+65.  [NVIDIA: NVML API Reference](https://docs.nvidia.com/deploy/nvml-api/latest/)
+66.  [PyPI: nvidia-ml-py](https://pypi.org/project/nvidia-ml-py/)
+67.  [GitHub: giampaolo/psutil](https://github.com/giampaolo/psutil)
+68.  [psutil Documentation](https://psutil.io/)
+69.  [Linux man-pages: numa(3)](https://man7.org/linux/man-pages/man3/numa.3.html)
+70.  [PyTorch: Multiprocessing Best Practices](https://docs.pytorch.org/docs/stable/notes/multiprocessing.html)
+71.  [Linux Kernel: The kernel’s command-line parameters](https://docs.kernel.org/admin-guide/kernel-parameters.html)
+72.  [Kubernetes: Reserve Compute Resources for System Daemons](https://kubernetes.io/docs/tasks/administer-cluster/reserve-compute-resources/)
+73.  [NVIDIA: GPUDirect RDMA](https://docs.nvidia.com/cuda/gpudirect-rdma/)
+74.  [NVIDIA: GPUDirect Storage Documentation](https://docs.nvidia.com/gpudirect-storage/)
+75.  [Linux Kernel: Transparent Hugepage Support](https://docs.kernel.org/admin-guide/mm/transhuge.html)
+76.  [GitHub: SUSE/cpuset](https://github.com/SUSE/cpuset)
+77.  [Linux Kernel: Control Group v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)
+78.  [GitHub: irqbalance/irqbalance](https://github.com/irqbalance/irqbalance)
+79.  [PyTorch: Distributed Checkpoint](https://docs.pytorch.org/docs/stable/distributed.checkpoint.html)
+80.  [Linux man-pages: io\_uring(7)](https://man7.org/linux/man-pages/man7/io_uring.7.html)
+81.  [Linux man-pages: posix\_fadvise(2)](https://man7.org/linux/man-pages/man2/posix_fadvise.2.html)
+82.  [GitHub: jemalloc/jemalloc](https://github.com/jemalloc/jemalloc)
+83.  [jemalloc](https://jemalloc.net/)
+84.  [GitHub: google/tcmalloc](https://github.com/google/tcmalloc)
+85.  [GitHub: NVIDIA/gpu-operator](https://github.com/NVIDIA/gpu-operator)
+86.  [NVIDIA: GPU Operator Documentation](https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/index.html)
+87.  [NVIDIA: Multi-Process Service (MPS)](https://docs.nvidia.com/deploy/mps/latest/index.html)
+88.  [NVIDIA: Multi-Instance GPU (MIG) User Guide](https://docs.nvidia.com/datacenter/tesla/mig-user-guide/latest/)
+89.  [PyTorch: CUDA Semantics](https://docs.pytorch.org/docs/stable/notes/cuda.html)
+90.  [GitHub: NVIDIA/nvidia-container-toolkit](https://github.com/NVIDIA/nvidia-container-toolkit)
+91.  [NVIDIA: Container Toolkit Documentation](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/index.html)
+92.  [MLCommons: MLPerf Benchmarks](https://mlcommons.org/benchmarks/)
+93.  [Red Hat: MLPerf Inference v5.0 results with Red Hat OpenShift](https://www.redhat.com/en/blog/mlperf-inference-v50-results)
+94.  [NVIDIA: CUDA Toolkit Release Notes](https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/index.html)
+95.  [NVIDIA: NGC Catalog](https://catalog.ngc.nvidia.com/)
+96.  [GitHub: containerd/containerd](https://github.com/containerd/containerd)
+97.  [containerd](https://containerd.io/)
+98.  [Docker: OverlayFS Storage Driver](https://docs.docker.com/engine/storage/drivers/overlayfs-driver/)
+99.  [GitHub: apptainer/apptainer](https://github.com/apptainer/apptainer)
+100.  [Apptainer](https://apptainer.org/)
+101.  [GitHub: NVIDIA/k8s-device-plugin](https://github.com/NVIDIA/k8s-device-plugin)
+102.  [GitHub: NVIDIA/k8s-device-plugin - GPU Feature Discovery](https://github.com/NVIDIA/k8s-device-plugin/blob/main/docs/gpu-feature-discovery/README.md)
+103.  [Kubernetes: Control Topology Management Policies on a Node](https://kubernetes.io/docs/tasks/administer-cluster/topology-manager/)
+104.  [GitHub: SchedMD/slurm](https://github.com/SchedMD/slurm)
+105.  [SchedMD: Slurm Workload Manager](https://slurm.schedmd.com/)
+106.  [GitHub: SlinkyProject](https://github.com/SlinkyProject)
+107.  [GitHub: Mellanox/k8s-rdma-shared-dev-plugin](https://github.com/Mellanox/k8s-rdma-shared-dev-plugin)
+108.  [Kubernetes: Pod Quality of Service Classes](https://kubernetes.io/docs/concepts/workloads/pods/pod-qos/)

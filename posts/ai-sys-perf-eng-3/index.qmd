@@ -1,0 +1,519 @@
+---
+title: "AI 系统性能工程（3）"
+author: "Zerohertz（原文）"
+date: "2026-12-29"
+lang: zh-CN
+categories: [AI 系统, GPU, 性能优化]
+---
+
+原文：Zerohertz，[AI Systems Performance Engineering (3)](https://zerohertz.github.io/ai-sys-perf-eng-3/)。本文是作者的读书笔记译文，不是书籍原文。
+
+## 导言
+
+Chris Fregly 的《AI Systems Performance Engineering》[1] 第 4 章，讲的是在 GPU 之间、节点之间搬数据的通信层。
+
+以前用 vLLM 搭多节点推理时，我配过 `NCCL_SOCKET_IFNAME` 与 `GLOO_SOCKET_IFNAME`，也用 `NCCL_DEBUG=TRACE` 逐项确认过 all-reduce 的结果（[vLLM Discussion #11353](https://github.com/vllm-project/vllm/discussions/11353)）。后来还写过一篇[梳理 NCCL、RDMA、RoCE 的文章](https://zerohertz.github.io/distributed-computing-rdma-roce/)。有一次，我在两台 8 卡 H100 节点上关掉 InfiniBand（`NCCL_IB_DISABLE=1`），指定以太网接口跑多模态模型。NCCL 正常初始化，但 V1 引擎的 Ray DAG 最终超时（[vLLM Issue #27249](https://github.com/vllm-project/vllm/issues/27249)）。这一章从性能角度重看这些问题：怎样让通信和计算重叠、怎样避开 NCCL 环境变量的坑，以及推理用的点对点库 NIXL。
+
+## 第 4 章：分布式网络通信调优
+
+规模一大，GPU、存储和网卡之间的数据移动就可能拖住再快的 GPU。本章以 NVL72 [9] 等现代集群为背景，介绍 NVIDIA Magnum IO [2][3] 中的 NCCL [4][5]、GPUDirect RDMA [6]、GPUDirect Storage（GDS）[7]，以及面向分离式推理的 NIXL [8]。
+
+PyTorch [10] 等高层框架正是借这些底层库，将计算和通信重叠起来。它是贯穿全书的一种模式。目的在于减少多节点、多 GPU 系统每一层的传输延迟和 CPU 开销，让 GPU 保持较高的利用率和有效吞吐（goodput）。
+
+集合通信可按参与 GPU 怎样交换缓冲区划分。下面以四张 GPU 为例：原图左列显示有 root 的操作，右列显示对应的全员版本 [11]。
+
+![集合通信的缓冲区变化](https://zerohertz.github.io/images/ai-sys-perf-eng-3/collectives.svg)
+
+| 操作 | 动作 | 谁拿到结果 | 典型用途 |
+| --- | --- | --- | --- |
+| Reduce | 归约所有 rank 的缓冲区，如求和 | Root | 将损失或评估指标汇总到 rank 0 |
+| All-reduce | 归约后把同一结果交给所有 rank | 所有 rank | DDP 梯度求和 [12] |
+| Gather | 按 rank 顺序拼接各分片 | Root | 汇总推理或评估结果 |
+| All-gather | 所有 rank 都拿到拼接结果 | 所有 rank | FSDP 在前向或反向前恢复参数 [13] |
+| Scatter | 将 root 的缓冲区切块，各 rank 收一块 | 所有 rank，各收不同分片 | 将输入分给各 rank |
+| Reduce-scatter | 先归约，再把结果分片 | 所有 rank，各收不同分片 | FSDP 分片梯度 [13] |
+| Broadcast | 将 root 缓冲区复制给其他 rank | 所有 rank | DDP 初始模型状态同步 [12] |
+| All-to-all | rank $i$ 的第 $j$ 块发送给 rank $j$，相当于转置分片归属 | 所有 rank，各收自己的分片 | MoE 专家并行的 token dispatch 和 combine [14] |
+
+All-reduce 等价于 reduce 后 broadcast，也等价于 reduce-scatter 后 all-gather。后面提到的 ring all-reduce 正按后两步执行。
+
+### 重叠通信与计算：流水化
+
+流水化减少 GPU 等数据的时间。当前阶段计算时，把下一阶段需要的结果提前传出去；等算完，数据要么已在路上，要么已经到达。PyTorch 支持异步集合通信，比如后台做梯度 all-reduce，前台继续算。
+
+![单 stream 与多 stream 的时序对比](https://zerohertz.github.io/images/ai-sys-perf-eng-3/stream-overlap.svg)
+
+图里对比了单条 CUDA stream 串行执行主机到设备（H2D）复制、内核、设备到主机（D2H）复制，与分到四条 stream 后的执行。复制由 DMA copy engine 做，内核由 SM 跑；支持双向独立复制引擎的 GPU 可以同时执行 H2D、内核和 D2H [15]。CUDA 库也可用类似方法，让一条 stream 做矩阵乘法，另一条做梯度归约，完成一层就把结果交下去。
+
+拉大批次或累积梯度可以减少同步频次，压缩梯度可以减少字节数，大张量分桶可以让已就绪的数据先走。压缩本身不会制造重叠，但可缩短链路忙的时间。用 PyTorch Profiler [16] 或 Nsight Systems [17] 确认实际重叠，再调 bucket 大小。合理结合这些手段，可以让同步更少、GPU 更忙，同时不必为每个模型自己重写网络传输。
+
+#### 使用 Stream 实现异步执行
+
+GPU 可让用到不同资源的 stream 并行推进：一条跑矩阵乘法，另一条处理复制与 all-reduce。通信调用要及时把控制权还给调用方，计算 stream 才能继续处理独立数据，而不是等通信结束。
+
+| 项目 | 默认 Stream | 非默认 Stream |
+| --- | --- | --- |
+| 创建 | 默认提供 stream 0；也可用线程局部默认流 | `cudaStreamCreate()` 或 `torch.cuda.Stream()` |
+| 使用 | 未指定 stream 的内核启动等 | 显式指定，或用 `with torch.cuda.stream(s):` |
+| 顺序 | 同一 stream 内保持顺序；legacy 默认流会与其他 blocking stream 隐式同步 | 不同 stream 之间默认不排序，可能重叠 |
+
+Legacy 默认 stream [18][19] 的隐式同步会让其他 blocking stream 的工作和它互相等待。可用 `cudaStreamNonBlocking`，或者以 `nvcc --default-stream per-thread` 使用线程局部默认流，避免这项限制。
+
+PyTorch DDP [12] 把大部分复杂性藏了起来。反向传播中的钩子在梯度桶就绪时触发 NCCL all-reduce，默认计算 stream 同时继续计算其他层的梯度。`ProcessGroupNCCL` 用专用通信流和 CUDA event，只在确有依赖的位置等待。
+
+![DDP 的计算流与通信流](https://zerohertz.github.io/images/ai-sys-perf-eng-3/cuda-streams.svg)
+
+单条流会把 backward 和 all-reduce 串行起来；拆开后，`fc3` 的通信可被 `fc2` 的计算遮住。要保持这种阶梯式流水，避免在中间调用 `torch.cuda.synchronize()`，也留意打印或日志中的 `tensor.item()` 会等待相关的 GPU 工作。测迭代用时可把必要同步放到最后。
+
+#### 降低通信频率和数据量
+
+梯度累积先在本地处理多个 minibatch，再统一 all-reduce。累积四个批次，频率就变为四分之一，但可能增加内存需求，等效批大小改变也可能影响收敛。压缩、量化甚至稀疏化梯度，则直接减少字节数。稀疏化常需要算法上的改造来保持准确率。
+
+DDP 把小梯度合并成桶，摊薄每次 NCCL 调用的开销。桶大，带宽更好但开始晚；桶小，发得早但调用多。默认约 25 MiB 是折中；大层模型可试大一点，小层较多可试小一点，用 profiling 找迭代最快的配置。
+
+#### 实际怎样做到更充分的重叠
+
+书里用两张 GPU 对比同一个训练步。第一个版本不走 DDP hook，等 `loss.backward()` 完成才逐参数同步：
+
+```python
+loss.backward()
+for p in model.parameters():
+    dist.all_reduce(p.grad, op=dist.ReduceOp.SUM)
+    p.grad /= world_size
+```
+
+假设前后向共 10 ms，all-reduce 12 ms，串行就用 22 ms；理想重叠的下限接近两者中较长的 12 ms。Nsight Systems 里，串行版本会在 `fc1`、`fc2`、`fc3` 的反向内核全部结束后才出现 NCCL 内核。
+
+第二个版本用 DDP：
+
+```python
+ddp_model = nn.parallel.DistributedDataParallel(model, device_ids=[rank])
+```
+
+反向最先算到的 `fc3` 一就绪便可开始通信，其他层继续算。模型太小时，梯度都在一个桶里，通信仍可能直到最后才发生。模型变大、有多个桶时，通常才有更大的重叠空间。
+
+| 指标 | 手动同步 | DDP 重叠示例 |
+| --- | --- | --- |
+| 反向与通信总时间 | 基准的 100% | 基准的约 70% |
+| 通信发起 | 反向之后 | 反向期间 |
+| 通信期间计算空隙 | 较大 | 可由其他层计算填补 |
+| SM 利用率 | 较低 | 更连续 |
+| 被计算掩盖的通信比例 | 0% | 示例中约 50% 或更多 |
+
+这是解释用数字，实际基准见书的代码仓库 [1]。`bucket_cap_mb` 可调 DDP 桶容量，最后一个桶越大，露在计算后面的尾巴可能越长。理想情况下，只剩最后一个桶没有完全掩盖。研究还在探索对已归约参数提前执行优化器步骤 [20]、进一步切分张量等；默认的「梯度一就绪就归约」则常称作无等待反向传播（WFBP）。反向与下一轮之间的无谓同步，会抵消这套设计的收益。
+
+### NVIDIA Magnum IO 优化栈
+
+Magnum IO 加速 GPU、CPU、存储和网卡之间的数据访问、传输和管理，分为四类：
+
+| 类别 | 技术 | 作用 |
+| --- | --- | --- |
+| 存储 I/O | GDS [7]、BlueField SNAP [21] | 让 GPU 访问 NVMe 等存储，减少主机内存中转 |
+| 网络 I/O | GPUDirect RDMA [6]、NCCL [4][5]、NVSHMEM [22][23]、UCX [24][25]、HPC-X [26] | 加速跨节点 GPU 通信 |
+| 网内计算 | SHARP [27]、BlueField DPU [28] | 将归约等操作卸载给网络 |
+| I/O 管理 | NetQ [29]、UFM [30] | 实时遥测、诊断和生命周期管理 |
+
+UCX 为多种互联提供统一 API，HPC-X 打包了 MPI、SHMEM 等。第一篇提到的 SHARP 可以在交换网络做归约；BlueField DPU 卸载网络工作，也能承载 Subnet Manager 和 SHARP Aggregation Manager 等控制服务。如果网络中部署了相应固件和管理服务，NCCL RDMA SHARP 插件 [31] 就可把符合条件的集合操作卸载给 InfiniBand 交换机。
+
+以太网 GPU 集群也能借 RoCEv2 [32] 使用 RDMA，但通常没有等同于 InfiniBand SHARP 的归约路径。这是一些超大集群选 InfiniBand 的理由之一。有可用的 SHARP 时值得实测。Magnum IO 也随着 NVLink Switch 域、Quantum-2 [33]、Quantum-X800 [34] 和 Spectrum-X [35] 一起演进。
+
+### 用 RDMA 做低开销高速传输
+
+> RDMA 针对低延迟、高吞吐的数据移动而设计。它让设备直接进行内存到内存的通信，不必把多余的复制交给 CPU。
+
+RDMA 可绕开大部分传统内核网络栈，网卡直接读写已注册的应用内存，减少逐包 CPU 处理、上下文切换和拷贝。路径可用且经验证时应优先用，但要通过日志和微基准持续确认。
+
+容器需要能访问宿主的 InfiniBand 设备（`/dev/infiniband`）。否则 NCCL 可能不报错就退回 TCP [36]，吞吐从几十 GB/s 掉到几 Gb/s。容器的 GID 等配置与宿主不匹配时，路径也可能无法按预期建立 [37]。可用 `lsmod | grep nvidia_peermem` 和 `dmesg` 查看驱动（采用 DMA-BUF 的路径并不总需要该模块），用 `NCCL_DEBUG=INFO` 检查 NET/IB 日志，再用 perftest [38] 的 `--use_cuda` 验证。
+
+![GPUDirect RDMA 数据路径](https://zerohertz.github.io/images/ai-sys-perf-eng-3/gpudirect-rdma.svg)
+
+GPUDirect RDMA 让 RDMA 网卡直接 DMA 到 GPU 显存，数据面绕过主机 CPU 和 RAM。注册 GPU 缓冲区后，远端可以执行单边 RDMA read/write。InfiniBand 原生支持 RDMA，以太网可走 RoCE，但设备、交换网络和驱动都得支持并正确配置，例如使用 NVIDIA OFED [39]。
+
+对小消息，现代 InfiniBand 延迟可低至几微秒，普通以太网 TCP 的例子则高 5–10 倍；对梯度等大消息，可持续吞吐通常比单次小消息延迟更重要。原文举例，IB RDMA 可跑数百 Gbps，普通 TCP 则可能受到网卡速度和内核开销限制。这些数值依赖平台和配置。
+
+只有以太网时，尽量选择高带宽、低延迟的配置，200 Gbps 以上的 RoCE 与 10–25 Gbps TCP 差别很大。也可在全链路支持时用 MTU 9000 的巨帧，降低包处理开销。检查 `net.core.rmem_max`、`net.core.wmem_max` 与 `net.ipv4.tcp_rmem`、`net.ipv4.tcp_wmem` 是否够用。专用网络的默认 CUBIC [40][41] 通常够用，高带宽、高时延链路可测试 BBR [42] 和缓冲大小；通过 `sysctl net.ipv4.tcp_congestion_control` 查看当前算法。
+
+云和混合部署更要核对整条链路。AWS EC2 EFA [43] 可在合适的实例放置条件下提供接近 InfiniBand 的低开销通信；没有专线的机房到云任务可能走公网，延迟和拥塞不易预测。
+
+RDMA 省去大部分数据面 CPU 工作，不代表 CPU 从控制面消失。主机仍可能要建立传输、处理完成事件。尽量让中断或轮询线程靠近 NIC 和 GPU，例如 NUMA 0 上的 HCA 就优先使用 NUMA 0 的核心，原理和第二篇的 NUMA 绑核一样。
+
+#### 多节点连接怎么调
+
+- **先看拓扑。** 用 `nvidia-smi topo -m`，有 NVLink/NVSwitch 时再结合 `nvidia-smi nvlink` 与 Nsight Systems。
+- **优先留在同一 NVLink 域。** GB200/GB300 NVL72 的 72 卡柜内聚合带宽约 130 TB/s，跳延迟可在数百纳秒量级。800 Gb/s InfiniBand 链路也很快，但不能等同于柜内 NVLink。
+- **能用 RDMA 就验证 RDMA。** All-reduce 时 GPU 利用率下跌、CPU 突然升高，可能是数据走了主机路径。
+- **利用多轨网络。** 多张网卡可分担流量。两个 800 Gbps 端口的理论合计是 1.6 Tbps，四个是 3.2 Tbps；检查 rail、子网和可见设备。原文还提到 Socket transport 的并行连接参数，不要把它们当成 InfiniBand 多轨开关。
+- **有条件时使用 GPU 直启网络。** 让每张卡或小组获得足够 NIC 带宽。新系统的 IBGDA [44] 等方式允许 GPU 发起 RDMA，进一步减少 CPU 参与。
+- **排查误配置。** 流量可能静默落到 TCP，甚至走 10 Gbps 管理口。结合 NCCL 日志、`ibstat`、`ifstat` 等观察实际接口。
+
+#### 多节点通信的六个坑
+
+**1. 误用依赖 CPU 的 Gloo。** 对 NVIDIA GPU 训练使用 NCCL；Gloo [45] 仍可用于 CPU 或诊断，但 GPU 通信若落到 CPU 和 TCP，训练可能不崩却慢很多。书里用两节点、800 Gb/s InfiniBand 和 400 MB 张量示意：
+
+```text
+Rank0: All-reduce of 400.0 MB took 200.00 ms (2 GB/s)
+Rank0: All-reduce of 400.0 MB took 4.00 ms (100 GB/s)
+```
+
+第一行是 Gloo，第二行是 NCCL 的示例值。Gloo 路径里 GPU 等待 CPU 缓冲和 TCP，CPU 可能接近满载。用 `torch.distributed.get_backend()` [46] 确认实际后端；通过 `NCCL_SOCKET_IFNAME=ib0` [47] 可以约束 TCP bootstrap 接口，但还应单独确认数据面真的用了 RDMA。
+
+**2. NCCL 版本不匹配。** 比较 `torch.cuda.nccl.version()` 和实际加载的 `libnccl`。版本不匹配可能引发挂起或性能意外。让容器、`nvidia-nccl-cu*` 和 PyTorch 的链接版本一致，必要时按目标版本重建 [48]。
+
+**3. Bootstrap 临时端口耗尽。** NCCL 通过 TCP 建立初始连接 [49]。并发大且 `net.ipv4.ip_local_port_range` 过窄时，握手可能失败。检查 `/proc/sys/net/ipv4/ip_local_port_range`，结合现有保留端口和并发需求定范围；不要直接把原文举例的 `50000 51000` 当成通用扩容设置。
+
+**4. 带宽不够或 NIC 配错。** 一条 400 Gbps 链路对高端 Blackwell 节点可能不够。加节点后每卡吞吐下降，先用 `nvidia-smi dmon`、`ethtool -S <iface>`、`ip -s link show <iface>`、`iftop` 或 `nload` 看实际利用率。有多网卡要检查 NCCL 是否使用各条 rail。对于 NCCL Socket transport，`NCCL_NSOCKS_PERTHREAD` 与 `NCCL_SOCKET_NTHREADS` 可调，例如两个都设 2，两个值乘积不能超过 64 [47]。线程多了也要占 CPU，逐步测，不要盲目设大。
+
+**5. 有掉队的节点或进程。** 同步步骤由最慢 rank 决定。尽量使用同构、专用资源，以 DCGM [50][51] 与 InfiniBand 计数器 [52] 看掉链或降频。定位掉队 rank 可用 `torch.distributed.monitored_barrier` [46]（该接口需要 Gloo 进程组）：
+
+```python
+try:
+    dist.monitored_barrier(timeout=datetime.timedelta(seconds=30))
+except RuntimeError as e:
+    print(f"Rank {rank} timed out at barrier: {e}")
+```
+
+30 秒后可从报告找未到达的 rank，再结合 NCCL 日志和 PyTorch 异步错误处理设置判断。
+
+**6. UCX/RDMA 下的显存碎片或注册压力。** PyTorch 缓存分配器跨迭代保留内存，可能给注册池带来压力 [53]。同时看 `torch.cuda.memory_reserved()` 和 `torch.cuda.memory_allocated()`。书里的示例是活跃分配归零，预留显存仍然不降：
+
+```text
+[Iter 00] Reserved: 0.800 GB, Allocated: 0.800 GB
+[Iter 01] Reserved: 1.040 GB, Allocated: 0.000 GB
+[Iter 02] Reserved: 1.240 GB, Allocated: 0.000 GB
+...
+[Iter 10] Reserved: 1.240 GB, Allocated: 0.000 GB
+```
+
+预留高不自动等于有碎片或泄漏。可更新兼容的 CUDA Runtime，必要时用 `torch.cuda.empty_cache()` 辅助诊断，长期仍要定位分配器或注册池的真实压力。总之，明确 GPU 后端、验证高速数据路径、用好所有链路，并关注 CUDA/NCCL 更新里的修复。
+
+### NCCL：分布式多 GPU 通信
+
+> NVIDIA NCCL 为 GPU 组提供称为集合通信的多对多操作，是 NVIDIA 生态中多数多 GPU 训练负载的基础。
+
+NCCL [4][5] 将 all-reduce、all-gather、broadcast 和 reduce-scatter 从少量卡扩展到数千张卡。分布式训练中，每卡用自己的数据分片计算梯度，再归约成平均梯度更新权重；分布式推理则用来交换激活等中间结果。NCCL 也有 `send()` / `recv()`，但对低尾延迟或异步大块传输，一些部署更倾向 UCX 或 NIXL。
+
+NCCL 支持 PCIe、NVLink、NVSwitch、InfiniBand 和 TCP Socket，可根据拓扑选择路径。NIXL 则补上推理点对点传输的需求，支持 POSIX 文件、GDS 等可插拔存储后端，某些部署也可通过插件接入 S3 等对象存储，以便在内存和存储之间搬运 KV Cache。
+
+#### NCCL 的拓扑感知
+
+NCCL 会识别 GPU 的物理连接，依据拓扑安排通信。以分层 all-reduce 为例，先在节点内归约，再做节点间归约，最后在各节点内广播，让更多流量留在高速互联。
+
+假设 GPU 0–1 和 2–3 各有 NVLink，但两对之间只有较慢的 PCIe。一种拓扑感知办法是先在每对内归约，每组只让一张卡通过 PCIe 交换，然后再在组内分发。把四卡直接串成一个朴素环，跨 PCIe 的链路就更容易成为瓶颈。可用 `NCCL_ALGO` [47] 指定 `NVLS`、`NVLSTree`、`Tree`、`Ring`、`PAT` 等来做对比，但一般让 NCCL 自选，只在排障或实验时覆盖。用 Nsight Systems 或 NCCL trace 看组内、组间内核是否分开，以及慢链路是否限制带宽。
+
+| 指标 | 优化前示例 | 优化后示例 |
+| --- | --- | --- |
+| SM 忙碌比例 | 60% | 90% |
+| 因访存停顿的 warp | 较多 | 少得多 |
+| 迭代时间 | 100 ms | 70 ms |
+
+这是原文用来说明通信路径和重叠影响的示意，不是任意拓扑都能复现的固定收益。尽量使用节点内的 NVLink/NVSwitch，减少 PCIe 或跨 NUMA 链路上的流量。NVL72 中一张 Blackwell GPU 有 18 条各约 100 GB/s 的 NVLink 5，双向合计约 1.8 TB/s，约为前一代 900 GB/s 的两倍。柜内 72 卡同属一个 NVLink Switch 域，经过一级 NVSwitch 即可通信，也支持 NVLS。
+
+如果已确认走的是最快路径，却仍然被带宽卡住，可以试试把任务收缩到同 NUMA 节点或同 NVSwitch 岛的四张卡，而不是跨慢链路用八张卡。额外 GPU 的收益可能被同步开销吃掉。Grace Blackwell 等 Superchip 上，约 900 GB/s 的 NVLink-C2C 让 CPU 内存可以作为 GPU 的高速扩展，但仍要测本地与远端实际性能。可以通过 Nsight Systems、`NCCL_DEBUG=INFO` 或 `NCCL_TOPO_DUMP_FILE=<path>` 核对路径。
+
+#### NCCL 通信算法
+
+NCCL 会结合数据大小、GPU 数和拓扑选择算法。原文以下图比较环、树和分层方案：
+
+![NCCL 通信算法的逻辑拓扑](https://zerohertz.github.io/images/ai-sys-perf-eng-3/nccl-algorithms.svg)
+
+| 算法 | 组织方式 | 优点 | 局限 |
+| --- | --- | --- | --- |
+| Ring | 相邻 rank 按环流水传输；all-reduce 常拆成 reduce-scatter 和 all-gather | 流量均衡，适合带宽主导的大消息 | 步数随 rank 数增长 |
+| Tree / NVLSTree | 树上归约后广播；NVLSTree 可利用 NVLink SHARP | 约 $O(\log N)$ 步，小消息延迟低 | 大消息可能无法充分利用所有链路 |
+| CollTree | 快速局部域先组树，再由各组代表在跨节点层通信 | 降低跨节点步数，保留组内带宽 | 超大消息时吞吐未必胜过环等方案 |
+| CollNet | 先做组内聚合，再使用集合网络进行跨组操作 | 结合柜内带宽与跨节点加速能力 | 效果取决于插件、连接模式与可用资源 |
+| PAT | 将分段的树形通信交错推进 | 在较低步数与流水吞吐之间折中 | 数据太小、切分机会少时收益有限 |
+
+原文把 PAT（Parallel Aggregated Trees）描述为让不同分段轮流推进树形步骤，以持续利用链路。算法是否有利，最终还要看消息大小和拓扑。低延迟的树适合较小消息，环常适合追求带宽的大消息。NVLink 上的对称内存与低延迟内核有过缩短 all-reduce 延迟约 7.6 倍的案例 [54]；NVSwitch 的硬件多播还可以把更新后的权重等同一份数据广播给多个 GPU。InfiniBand SHARP 与 NVLS 则分别利用对应网络的卸载能力。
+
+NCCL 会在可用条件下为集合操作选择算法与协议。若 profiling 显示节点间延迟异常，可以试 `NCCL_ALGO=NVLSTree,PAT` 等覆盖设置；如果在代码里设变量，要在 `ncclCommInitRank()` 前设。具体算法对不同集合操作的支持情况应以所用 NCCL 版本为准。
+
+#### 分布式数据并行策略
+
+从数十亿到数万亿参数，往往要组合数据并行、张量并行、流水线并行、专家并行、上下文并行。核心是各层尽量让通信与计算重叠。集合通信用 NCCL，点对点搬运可考虑 NIXL；超大规模也要借梯度累积和激活检查点管理内存。FSDP [13] 分片模型状态，并在需要时收集部件，常和其他并行方式组合，第 13 章会展开。
+
+| 项目 | DP（`nn.DataParallel` [55]） | DDP（`DistributedDataParallel` [56]） |
+| --- | --- | --- |
+| 进程结构 | 单进程用多个线程控制多卡 | 通常每卡一个进程、一份模型 |
+| GIL | Python 发起工作可能争抢 GIL | rank 之间不共享 Python GIL |
+| 梯度 | 主卡汇聚；输出也常汇到主卡 | NCCL all-reduce 可以与反向重叠 |
+| 扩展 | 增到数张卡后主线程、主卡可能成瓶颈 | 更常受通信带宽约束 |
+| 书中测量示例 | 45 ms | 30 ms |
+
+例如一个 $[512,1024]$ 输入交给两个 GPU，每张处理 $[256,1024]$。DP 会复制模型到各卡，由线程发起计算；GPU 内核可并发，但 Python 侧可能串行。输出集中到 GPU 0 算 loss，反向梯度也在主卡汇聚，形成额外瓶颈。
+
+DDP 可通过 `torch.multiprocessing.spawn` 每卡拉一个进程，公平比较时每 rank 批次 256，总批次 512。用 `torchrun` [57]、MPI、SLURM 或 Kubernetes 启动；分布式环境要设好 rendezvous（如 `MASTER_ADDR`、`MASTER_PORT`）。原文的启动示例如下，当前 PyTorch 使用的错误处理变量见后文译注：
+
+```bash
+export NCCL_DEBUG=INFO
+export NCCL_ASYNC_ERROR_HANDLING=1
+export NCCL_SOCKET_IFNAME=ib0
+
+torchrun --standalone --nproc-per-node=2 after_ddp.py
+
+srun --ntasks=$WORLD_SIZE --gpus-per-task=1 --nodes=$NNODES \
+     --cpus-per-task=8 python after_ddp.py
+```
+
+示例里 DDP 将迭代由 45 ms 降到 30 ms，耗时减少三分之一。独立进程避免了 GIL 竞争，梯度不必经过 GPU 0 集中，同时 NCCL 通信与反向重叠。规模越大，DP 的集中开销越突出。PyTorch [58] 也建议多 GPU 训练使用 DDP；DP 更适合图省事的少卡原型。
+
+#### NCCL Communicator 生命周期与环境变量的坑
+
+**1. 过于频繁地创建 communicator。** Communicator 定义一组共同做集合操作的 rank。`ncclCommInitRank` 或 `torch.distributed.init_process_group` 要交换 ID、网络地址、建环和树、分配缓冲区；成本会随规模放大。原文估计 32 卡场景若重复建组，可能把数秒拖到数分钟。DDP 一般在开始时初始化一次，然后复用。
+
+| 每轮指标 | 每轮建组再销毁 | 循环外初始化一次 |
+| --- | --- | --- |
+| 初始化与销毁 | 48.0 ms | 0 ms |
+| 单元素 all-reduce | 0.5 ms | 0.5 ms |
+| 迭代总耗时 | 48.5 ms | 0.5 ms |
+
+示例中通信操作本身没变，去掉重复初始化就让迭代时间减少超过 98%。
+
+**2. 子组也不要每轮建销。** 张量或流水线并行可用 `torch.distributed.new_group()` 预建子组。已知要建多组时，NCCL C++ API 可用 `ncclGroupStart()`、`ncclCommInitRank(...)`、`ncclGroupEnd()` 批量初始化。原文写作时，PyTorch 不支持在不拆 communicator 的情况下动态改成员；各 rank 也要遵守一致的创建和销毁顺序，避免挂起。
+
+**3. 不要把临时调参带到生产。** 排障时设的 `NCCL_P2P_DISABLE=1` 可能把 NVLink 数据推到主机中转，延迟由数微秒增至数十微秒、带宽从数百 GB/s 掉到数十 GB/s。忘了撤掉 `NCCL_SHM_DISABLE=1`，也会失去节点内共享内存路径。只留有证据表明有效的设置，并记录原因，软硬件升级后重测。
+
+| 变量 | 用途与建议 |
+| --- | --- |
+| `NCCL_BUFFSIZE` | 通信缓冲区；默认约 4 MiB。可测试调大对大消息的效果，同时观察显存 |
+| `NCCL_DEBUG` | `WARN` 用于看告警，`INFO` 用于排查路径，更详细可用 `TRACE`；不要长期开高日志 |
+| `NCCL_NSOCKS_PERTHREAD`、`NCCL_SOCKET_NTHREADS` | Socket transport 并行参数，相乘不超过 64 [49] |
+| `NCCL_MIN_NCHANNELS`、`NCCL_MAX_NCHANNELS` | 通道数；一般保留自动调优，通道越多通常越占 GPU 资源 |
+| `NCCL_TOPO_FILE`、`NCCL_TOPO_DUMP_FILE` | 指定或导出拓扑文件 [59]；适合诊断云环境识别错误 |
+| `NCCL_MNNVL_ENABLE` | 控制受支持系统上的多节点 NVLink |
+| `NCCL_SHARP_DISABLE` | 原文用于关闭 SHARP 的示例；名称和行为取决于插件及版本 |
+
+Socket 参数的乘积上限是为了约束线程和连接开销，不是整个 communicator 的统一 TCP 连接数上限。
+
+**4. 验证 NCCL 线程的 CPU–GPU 亲和性。** 后台线程负责轮询网络和提交内核；过窄的 CPU mask 可能把它们挤到一个核心。比如双 NUMA、八 GPU 节点，0–3 号卡的 rank 绑到第一个 CPU 域，4–7 号卡绑到第二个域。可用 `numactl`、MPI 运行时或 SLURM `--cpu-bind` 做 CPU 绑定，设备编号另由 `CUDA_DEVICE_ORDER`、`CUDA_VISIBLE_DEVICES` 等控制。必要时测试 `NCCL_IGNORE_CPU_AFFINITY=1`，让 NCCL 用自身的 GPU 亲和性策略，并验证实际结果。`NCCL_TOPO_FILE` 也能帮助处理识别不准的拓扑。
+
+**5. 别忽略警告。** “unable to enable P2P, falling back to copy” 表示直接路径没建立，可能是 GPU 在不同 PCIe root complex。先检查拓扑、换同域 GPU 复测。NET/Socket 如果指向错误的 `eth0`，可以明确指定期望的 bootstrap 接口，但还要查明自动选择错误的根因，并验证实际数据 transport。
+
+**6. Communicator 挂起或退出。** 一旦一个 rank 退出，其他 rank 的 collective 可能等不到它。大规模训练下硬件故障不可忽略。Meta 的 Llama 3 405B 预训练 54 天中，意外中断主要包括 [60]：
+
+| 部件或原因 | 分类 | 次数 | 占比 |
+| --- | --- | ---: | ---: |
+| GPU 故障 | GPU | 148 | 35.3% |
+| GPU HBM3 | GPU | 72 | 17.2% |
+| 软件缺陷 | 依赖 | 54 | 12.9% |
+| 网络交换机或线缆 | 网络 | 35 | 8.4% |
+| 主机维护 | 计划外维护 | 32 | 7.6% |
+| GPU SRAM | GPU | 19 | 4.5% |
+| GPU 系统处理器 | GPU | 17 | 4.1% |
+| NIC | 主机 | 7 | 1.7% |
+| NCCL watchdog 超时 | 未知 | 7 | 1.7% |
+| 静默数据损坏 | GPU | 6 | 1.4% |
+| GPU 热界面或传感器 | GPU | 6 | 1.4% |
+| SSD | 主机 | 3 | 0.7% |
+| 电源 | 主机 | 3 | 0.7% |
+| 服务器机箱 | 主机 | 2 | 0.5% |
+| I/O 扩展板 | 主机 | 2 | 0.5% |
+| 依赖项 | 依赖 | 2 | 0.5% |
+| CPU | 主机 | 2 | 0.5% |
+| 系统内存 | 主机 | 2 | 0.5% |
+
+> 译注：原文第一行写 30.1%；按表内合计 419 次，148 次约占 35.3%。原文写 `NCCL_ASYNC_ERROR_HANDLING=1`，现代 PyTorch 文档使用 `TORCH_NCCL_ASYNC_ERROR_HANDLING` 配置 ProcessGroupNCCL。应按实际版本核对默认值、退出行为和恢复策略。
+
+异步错误处理可以在通信出错时中止相应任务，避免其他 rank 一直等，不代表 NCCL 会自行恢复训练。升级 CUDA、NCCL 或 PyTorch 时，应检查发布说明并重新验证。
+
+#### NCCL 性能剖析与排错
+
+用 `NCCL_DEBUG=WARN` 或 `INFO` 找 rank 不匹配、Socket 配置或网络问题。集群变大后，NCCL Profiler Plugin API [61][62] 能让工具看到内部时间线，找到掉队设备与瓶颈。插件通过 `NCCL_PROFILER_PLUGIN` 动态加载，可用 32 位激活掩码选择 group、collective、点对点或 proxy 等分层事件。PyTorch Kineto [63] 即使不加载此插件，也可以借 CUPTI 和 NVTX 采集部分 NCCL 活动。
+
+| 回调 | 作用 |
+| --- | --- |
+| `init` | 初始化插件上下文和事件选择 |
+| `startEvent` | 根据描述符创建事件并返回句柄 |
+| `stopEvent` | 标记结束，允许回收资源 |
+| `recordEventState` | 更新事件的阶段状态 |
+| `finalize` | 释放 profiling 上下文 |
+
+#### SHARP 网内聚合
+
+InfiniBand 的 Quantum 交换机可借 NCCL-SHARP 插件做归约；NVLink 域中，NVLS 使用 NVSwitch 把某些集合操作卸载到 fabric。GPU 的数据到达交换机后，交换机就可以先归约，再分发结果，避免端点反复传送中间值。硬件多播则可以帮助广播和分片交换。
+
+设总量为 $B$ 字节、共有 $n$ 个 GPU。环形 reduce-scatter 中，每卡接收 $\frac{B(n-1)}{n}$ 字节；若交换网络直接聚合并只给每卡最终分片，在这个简化模型里每卡可只收 $\frac{B}{n}$，为环的 $\frac{1}{n-1}$。类似地，硬件多播 all-gather 可以让每卡只发一次自己的 $\frac{B}{n}$ 分片，由网络复制。两类操作若能重叠，理想耗时就接近较长者而非两者相加；原文认为带宽有瓶颈时可能接近减半。All-gather 不做算术归约，收益主要来自多播，也随拓扑与消息量变化。
+
+InfiniBand SHARP 需要支持的交换机固件、Subnet Manager 和 SHARP Aggregation Manager，以及就绪的 GPUDirect RDMA 路径和 NCCL 插件。NVIDIA 报告部分大规模 all-reduce 加速 2–5 倍 [64]；两到四个计算节点可能不明显，32 节点时更值得测。通过 `NCCL_DEBUG=INFO` 和插件日志确认是否使用 SHARP，并用 `ibv_devinfo` 等辅助检查设备。关闭卸载做 A/B 时，用对应版本支持的开关。原文写作时，Spectrum-X 主要靠拥塞控制和自适应路由改善通信，不等同于 InfiniBand 的网内归约。交换机归约缓冲有限，大操作可能回退，适合监控实际路径。
+
+#### 持久用户缓冲区与零拷贝注册
+
+NCCL 用户缓冲区注册 [65] 让集合操作可以直接访问用户张量，从而在受支持的路径减少内部 staging、复制和通道压力。它也是 NVLS 和 InfiniBand 某些快速路径的重要条件。用 `ncclCommRegister()` 注册、`ncclCommDeregister()` 注销；在要求注册语义的操作中，各 rank 要一致使用注册缓冲区，某些算法还要求偏移量一致。
+
+### NVIDIA NIXL 与分离式推理
+
+> NIXL 是 NVIDIA 于 2025 年初发布的开源、高吞吐、低延迟点对点通信库，主要用来加速大规模 LLM 分布式推理和分离式推理。
+
+NCCL 擅长训练里的多对多集合通信，但推理还有一对一或一对少数的需求，例如把不同阶段共享的 KV Cache 搬到另一节点。NIXL [8] 是 NVIDIA Dynamo [66][67] 的关键组件，用统一的异步 API 在 GPU、CPU、SSD 和共享存储之间传输数据。Dynamo KV Cache Manager [68] 可以把较少使用的 cache 卸载到成本更低的层级。
+
+长上下文的 KV Cache 可达到数十，甚至 100 GB。NIXL 可以将它低开销地交给另一个节点，让原 GPU 接着处理新工作。跨节点时，支持 GPUDirect RDMA 的 NIC 或 DPU 能直接在显存之间搬数据，主机 RAM 不需要中转。NIXL 并不是用来替代 all-reduce 的；它补的是 NCCL 之外的搬运模式。Dynamo 的多节点部署 [68] 是一个例子。
+
+#### 将 Prefill 与 Decode 分开
+
+Transformer 推理可分两段。Prefill 对输入 prompt 做大量矩阵运算并生成 KV Cache，通常更容易受算力约束。Decode 逐步生成下一个 token，常受 HBM 读权重和 KV Cache 的带宽约束。vLLM [69]、SGLang [70]、Dynamo、TensorRT-LLM [71] 都有分离式部署；NIXL 可加速节点间 KV Cache 传输。
+
+![同机推理与 Prefill/Decode 分离](https://zerohertz.github.io/images/ai-sys-perf-eng-3/disaggregated-serving.svg)
+
+图上方是同一节点同时做 prefill、decode，图下方是把两种 worker 放进不同资源池。Prefill 卡生成输入序列的 KV Cache，经 NIXL 交给 decode 卡。各阶段可独立扩容，也可针对各自瓶颈挑硬件、调批处理。长 prompt 会产生大量 KV Cache，如果走传统主机缓冲或慢速存储，传输延迟可能抵消拆分收益。关键在于走高带宽直连，并让可并行的传输和计算重叠；消费方仍必须等待自己依赖的数据准备好。
+
+NIXL 面向大块的一对一传输，可跨 GPU、计算节点和机架。按可用硬件与后端，同节点可能走 PCIe 或 NVLink，柜内可走 NVSwitch，跨柜可能走 InfiniBand 或 RoCE，存储场景还可使用 NVMe 等路径。
+
+#### 为 KV Cache 选择互联路径
+
+把 GPU 数据一律搬到 CPU 再转发太慢，而强制两端同节点又牺牲了扩展灵活性。NIXL 的设计是让大块数据跨机器直达，按源与目标的位置、配置和可用传输后端选路径。GPU HBM、CPU DRAM、NVMe SSD 等层级也可纳入同一工作流。在消费者能够独立处理已就绪分块时，可让尚在进行的复制与计算并行。
+
+#### NIXL 的异步 API 与完成通知
+
+调用方提供数据位置和目标，NIXL 负责安排传输。目标可以是另一张 GPU、主机内存，也可以是部署支持的存储目标，例如有相应插件时的 S3。模块化设计允许换协议和后端而不用重写上层接口。
+
+原文用 `registerMem` 注册内存，`trim` 取得传输描述符，`prepXfer` 准备非阻塞请求，`postXfer` 提交，再用 `checkXfer` 轮询完成。`nixlAgent` 管理端点配置、内存注册、后端和连接元数据；示例中源端和目的端各有一个 agent。下面保留书中流程示意，具体签名应按 NIXL 版本核对：
+
+```cpp
+auto srcRegs = agentSrc.registerMem(srcList);
+auto dstRegs = agentDst.registerMem(dstList);
+auto srcXfer = srcRegs.trim();
+auto dstXfer = dstRegs.trim();
+
+nixlReqH reqHandle = nullptr;
+
+if (agentSrc.prepXfer(NIXL_WRITE, srcXfer, dstXfer, "dstAgent", reqHandle)
+  != NIXL_SUCCESS) {
+    std::cerr << "prepXfer failed\n";
+    return 1;
+}
+if (agentSrc.postXfer(NIXL_WRITE, srcXfer, dstXfer, "dstAgent", reqHandle)
+  != NIXL_SUCCESS) {
+    std::cerr << "postXfer failed\n";
+    return 1;
+}
+std::cout << "Transfer posted — doing other work...\n";
+
+nixl_status_t st;
+do {
+    st = agentSrc.checkXfer(reqHandle);
+    if (st == NIXL_INPROGRESS) std::this_thread::yield();
+} while (st == NIXL_INPROGRESS);
+```
+
+示例可选 `cfg.backends = {"UCX"}`。请求提交之后，程序先做别的事，轮询时若尚未完成就让出线程；成功后用 `releaseReqH` 释放句柄，并用 `deregisterMem` 注销。UCX [25] 可统一 InfiniBand、TCP、共享内存等路径；在支持的栈上，GPUDirect RDMA 和 GPU 发起机制（如 IBGDA [44]）能减少 CPU 参与。可分页的主机内存需要经过注册或锁页；已注册的 GPU 显存则可在适用路径绕过主机 staging。
+
+#### 用 NIXL 卸载 KV Cache
+
+长序列或多轮对话的全部 KV Cache 放不下 HBM 时，可以先卸载到 CPU RAM 或 NVMe，需要时再取回。Dynamo 的 KV Cache Manager 可以借 NIXL 管理搬运。Grace Hopper、Grace Blackwell 的高速 CPU–GPU 互联配上大容量主机内存，有利于快速腾出 HBM。
+
+原文引用 NVIDIA 测量 [72]：在 x86 + H100 的 PCIe 系统上，长输入复用卸载缓存，相对重新计算最多改善 14 倍的首 token 延迟（TTFT）；使用约 900 GB/s NVLink-C2C 的 Grace Hopper Superchip，在该场景下又比 x86 H100 配置快约 2 倍。结果依赖系统和负载，但说明在超大模型的显存容量受限时，低开销搬运能让卸载值得考虑。流水线阶段之间或 GPU 与存储之间要搬大数据时，也值得对比 NCCL 与 NIXL 的实际表现。
+
+#### NIXL 与 NVIDIA Dynamo 等推理系统
+
+NIXL 和 Dynamo 在 2025 年初推出。NVIDIA 内部测试 [68] 报告，开源 Dynamo 在 72 卡 Blackwell NVL72 机架、约 6800 亿参数模型的配置中达到最高约 30 倍推理吞吐提升。这是整套配置的结果，不能归因于 NIXL 一项。原本高延迟的跨节点数 GB 上下文传输，可以通过这套栈作为较低开销的异步工作执行。Dynamo、TensorRT 与 vLLM 的推理优化会在后续章节讲到。
+
+#### NCCL 与 NIXL 的分工
+
+NCCL 和 NIXL 是互补关系：NCCL 适合多个 rank 参与同一算子或阶段的集合通信，NIXL 适合阶段之间或 GPU、CPU、存储之间的异步传输。
+
+| 项目 | NCCL | NIXL |
+| --- | --- | --- |
+| 主用途 | 多对多集合通信，如 all-reduce、all-gather | 一对一、一对少数的大张量或缓存传输 |
+| 协作方式 | 所有参与 rank 需匹配调用；不意味着主机调用必须阻塞 | 可异步提交、轮询完成，支持单向搬运 |
+| 与计算重叠 | 可用独立 CUDA stream，如 DDP 反向和 all-reduce | 按需让独立的数据搬运与计算同时推进 |
+| 路径 | 面向拓扑选择算法，使用 PCIe、NVLink、NVSwitch、InfiniBand、以太网等 | 按端点、所处层级和后端选择 NVLink、PCIe、RDMA、GDS 等 |
+| 数据举例 | 需要在一组 GPU 中归约的梯度 | 数百 MB 以上的 KV Cache、模型分片 |
+| 集成方式 | PyTorch DDP、Horovod 等训练框架内部使用 | Dynamo 等推理框架或自定义代码调用 |
+| 例子 | 8 卡对 100 MB 梯度做 all-reduce | 1 GB KV Cache 从 GPU 0 搬到 GPU 1、CPU 或 NVMe |
+
+NCCL 也提供点对点接口，但其主要强项是拓扑感知、高吞吐集合操作。NIXL 则将高效传输的原则应用到异步、跨内存和存储层次的点对点场景。
+
+### 本章要点
+
+- **拓扑决定策略。** 尽量把流量留在最快的柜内或节点内互联，多节点考虑分层。检查实际路径是否因误配置或默认值落到慢链路；有条件时实测 SHARP。
+- **调整环境和系统。** 网卡缓冲、NCCL 功能和日志、CPU 绑核、IRQ 亲和性，都可能改变吞吐。只在有测量依据时改，升级后再验证。
+- **利用新硬件。** Grace Hopper、Grace Blackwell 的大主机内存和快速互联适合数据或模型分片、KV Cache 卸载。网内聚合在特定大规模场景能让集合通信快 2–5 倍；最优配置会随代际变化。
+
+目标是让 GPU 一边保持计算，一边在后台通信，让网络和磁盘尽量忙于传送有用数据。反复调优与验证需要时间，也可能增加内存占用和代码复杂度，但能加快训练与推理，并提高昂贵基础设施的有效利用率。
+
+### 小结
+
+分布式 GPU 通信和存储是大规模 AI 系统的基础。NCCL 负责集合通信，NIXL 负责推理阶段的数据搬运，RDMA 提供低延迟网络路径。NVSwitch 和支持 SHARP 的 InfiniBand 交换机把硬件特性直接转化为性能。及时升级并验证 CUDA、PyTorch 等软件，也有助于用上这些能力；部署推理可从 Dynamo 或 vLLM 等框架开始。
+
+单靠一件组件很难拿到最好结果。高速通信、高效的数据处理和系统调优要放在一起设计。对性能工程师来说，快速移动数据与算力同样重要：再快的 GPU，如果始终在等 CPU 或其他 GPU 送数据，也没什么用。
+
+## 结语
+
+我之前更偏重梳理 NCCL 和 RDMA 的概念，这一章则用数字说明了 Gloo 回退、NCCL 环境变量等看似小的设置，为什么可能造成数十倍的吞吐差异。
+
+下一篇将讲第 5 章《基于 GPU 的存储 I/O 优化》，包括 GDS 和数据加载流水线，看看怎样让数据从存储源源不断地送到 GPU。
+
+## 参考资料
+
+1.  [GitHub: cfregly/ai-performance-engineering](https://github.com/cfregly/ai-performance-engineering)
+2.  [GitHub: NVIDIA/MagnumIO](https://github.com/NVIDIA/MagnumIO)
+3.  [NVIDIA: Magnum IO](https://www.nvidia.com/en-us/data-center/magnum-io/)
+4.  [GitHub: NVIDIA/nccl](https://github.com/NVIDIA/nccl)
+5.  [NVIDIA: NCCL User Guide](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/index.html)
+6.  [NVIDIA: GPUDirect RDMA](https://docs.nvidia.com/cuda/gpudirect-rdma/)
+7.  [NVIDIA: GPUDirect Storage Documentation](https://docs.nvidia.com/gpudirect-storage/)
+8.  [GitHub: ai-dynamo/nixl](https://github.com/ai-dynamo/nixl)
+9.  [NVIDIA: GB200 NVL72](https://www.nvidia.com/en-us/data-center/gb200-nvl72/)
+10.  [GitHub: pytorch/pytorch](https://github.com/pytorch/pytorch)
+11.  [NVIDIA: NCCL Collective Operations](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/collectives.html)
+12.  [PyTorch: Distributed Data Parallel](https://docs.pytorch.org/docs/stable/notes/ddp.html)
+13.  [PyTorch: FullyShardedDataParallel](https://docs.pytorch.org/docs/stable/fsdp.html)
+14.  [GitHub: deepseek-ai/DeepEP](https://github.com/deepseek-ai/DeepEP)
+15.  [NVIDIA: How to Overlap Data Transfers in CUDA C/C++](https://developer.nvidia.com/blog/how-overlap-data-transfers-cuda-cc/)
+16.  [PyTorch: torch.profiler](https://docs.pytorch.org/docs/stable/profiler.html)
+17.  [NVIDIA: Nsight Systems Documentation](https://docs.nvidia.com/nsight-systems/)
+18.  [PyTorch: CUDA Semantics](https://docs.pytorch.org/docs/stable/notes/cuda.html)
+19.  [NVIDIA: CUDA Runtime API - Stream Synchronization Behavior](https://docs.nvidia.com/cuda/cuda-runtime-api/stream-sync-behavior.html)
+20.  [GitHub: pytorch/pytorch#80595 - Overlapping Optimizer.step() with DDP backward](https://github.com/pytorch/pytorch/issues/80595)
+21.  [NVIDIA: DOCA SNAP Services](https://docs.nvidia.com/doca/sdk/doca-snap-services/index.html)
+22.  [GitHub: NVIDIA/nvshmem](https://github.com/NVIDIA/nvshmem)
+23.  [NVIDIA: NVSHMEM Documentation](https://docs.nvidia.com/nvshmem/api/index.html)
+24.  [GitHub: openucx/ucx](https://github.com/openucx/ucx)
+25.  [OpenUCX: Unified Communication X](https://openucx.org/)
+26.  [NVIDIA: HPC-X](https://developer.nvidia.com/networking/hpc-x)
+27.  [NVIDIA: Scalable Hierarchical Aggregation and Reduction Protocol (SHARP)](https://networking-docs.nvidia.com/software/accelerator-software)
+28.  [NVIDIA: BlueField Data Processing Units (DPU)](https://www.nvidia.com/en-us/networking/products/data-processing-unit/)
+29.  [NVIDIA: NetQ Documentation](https://docs.nvidia.com/networking-ethernet-software/cumulus-netq/)
+30.  [NVIDIA: Unified Fabric Manager (UFM)](https://www.nvidia.com/en-us/networking/infiniband/ufm/)
+31.  [GitHub: Mellanox/nccl-rdma-sharp-plugins](https://github.com/Mellanox/nccl-rdma-sharp-plugins)
+32.  [Wikipedia: RDMA over Converged Ethernet](https://en.wikipedia.org/wiki/RDMA_over_Converged_Ethernet)
+33.  [NVIDIA: Quantum-2 InfiniBand Platform](https://www.nvidia.com/en-us/networking/quantum2/)
+34.  [NVIDIA: Quantum-X800 InfiniBand Platform](https://www.nvidia.com/en-us/networking/products/infiniband/quantum-x800/)
+35.  [NVIDIA: Spectrum-X Ethernet Platform](https://www.nvidia.com/en-us/networking/spectrumx/)
+36.  [GitHub: NVIDIA/nccl-tests#281 - nccl-tests cannot perform multi-machine interconnection through RDMA in the docker container](https://github.com/NVIDIA/nccl-tests/issues/281)
+37.  [GitHub: NVIDIA/nccl#465 - RDMA without GPUDirect?](https://github.com/NVIDIA/nccl/issues/465)
+38.  [GitHub: linux-rdma/perftest](https://github.com/linux-rdma/perftest)
+39.  [NVIDIA: MLNX\_OFED Documentation](https://networking-docs.nvidia.com/mlnxofedswum/24100700/introduction)
+40.  [Wikipedia: TCP congestion control](https://en.wikipedia.org/wiki/TCP_congestion_control)
+41.  [Wikipedia: CUBIC TCP](https://en.wikipedia.org/wiki/CUBIC_TCP)
+42.  [GitHub: google/bbr](https://github.com/google/bbr)
+43.  [AWS: Elastic Fabric Adapter](https://aws.amazon.com/hpc/efa/)
+44.  [NVIDIA: Improving Network Performance of HPC Systems Using NVIDIA Magnum IO NVSHMEM and GPUDirect Async](https://developer.nvidia.com/blog/improving-network-performance-of-hpc-systems-using-nvidia-magnum-io-nvshmem-and-gpudirect-async/)
+45.  [GitHub: pytorch/gloo](https://github.com/pytorch/gloo)
+46.  [PyTorch: Distributed Communication Package](https://docs.pytorch.org/docs/stable/distributed.html)
+47.  [NVIDIA: NCCL Environment Variables](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html)
+48.  [NVIDIA Developer Forums: Nccl version missmatch causes multi-gpu training freeze](https://forums.developer.nvidia.com/t/nccl-version-missmatch-causes-multi-gpu-training-freeze/203231)
+49.  [NVIDIA: NCCL Troubleshooting](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting.html)
+50.  [GitHub: NVIDIA/DCGM](https://github.com/NVIDIA/DCGM)
+51.  [NVIDIA: Data Center GPU Manager (DCGM) User Guide](https://docs.nvidia.com/datacenter/dcgm/latest/user-guide/index.html)
+52.  [NVIDIA: NCCL Networking Troubleshooting](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting/networking_troubleshooting.html)
+53.  [PyTorch Forums: CUDA allocation lifetime for inputs to distributed.all\_reduce](https://discuss.pytorch.org/t/cuda-allocation-lifetime-for-inputs-to-distributed-all-reduce/191573)
+54.  [NVIDIA: Enabling Fast Inference and Resilient Training with NCCL 2.27](https://developer.nvidia.com/blog/enabling-fast-inference-and-resilient-training-with-nccl-2-27/)
+55.  [PyTorch: DataParallel](https://docs.pytorch.org/docs/stable/generated/torch.nn.DataParallel.html)
+56.  [PyTorch: DistributedDataParallel](https://docs.pytorch.org/docs/stable/generated/torch.nn.parallel.DistributedDataParallel.html)
+57.  [PyTorch: torchrun (Elastic Launch)](https://docs.pytorch.org/docs/stable/elastic/run.html)
+58.  [PyTorch Forums: Data-parallel solution comparisons](https://discuss.pytorch.org/t/data-parallel-solution-comparisons-which-would-be-the-data-parallel-solution-nn-dataparallel-vs-distributeddataparallel-vs-pytorch-lightning-horovod-vs-any-other/126012)
+59.  [Microsoft Community Hub: Optimizing AI Workloads on Azure: CPU Pinning via NCCL Topology file](https://techcommunity.microsoft.com/blog/azurehighperformancecomputingblog/optimizing-ai-workloads-on-azure-cpu-pinning-via-nccl-topology-file/4371810)
+60.  [arXiv 2024: The Llama 3 Herd of Models](https://arxiv.org/abs/2407.21783)
+61.  [GitHub: NVIDIA/nccl - plugins/profiler](https://github.com/NVIDIA/nccl/tree/master/plugins/profiler)
+62.  [NVIDIA: New Scaling Algorithm and Initialization with NVIDIA Collective Communications Library 2.23](https://developer.nvidia.com/blog/new-scaling-algorithm-and-initialization-with-nvidia-collective-communications-library-2-23/)
+63.  [GitHub: pytorch/kineto](https://github.com/pytorch/kineto)
+64.  [NVIDIA: Advancing Performance with NVIDIA SHARP In-Network Computing](https://developer.nvidia.com/blog/advancing-performance-with-nvidia-sharp-in-network-computing/)
+65.  [NVIDIA: NCCL User Buffer Registration](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/bufferreg.html)
+66.  [GitHub: ai-dynamo/dynamo](https://github.com/ai-dynamo/dynamo)
+67.  [NVIDIA: Dynamo Documentation](https://docs.nvidia.com/dynamo/latest/)
+68.  [NVIDIA: Introducing NVIDIA Dynamo, A Low-Latency Distributed Inference Framework for Scaling Reasoning AI Models](https://developer.nvidia.com/blog/introducing-nvidia-dynamo-a-low-latency-distributed-inference-framework-for-scaling-reasoning-ai-models/)
+69.  [GitHub: vllm-project/vllm](https://github.com/vllm-project/vllm)
+70.  [GitHub: sgl-project/sglang](https://github.com/sgl-project/sglang)
+71.  [GitHub: NVIDIA/TensorRT-LLM](https://github.com/NVIDIA/TensorRT-LLM)
+72.  [NVIDIA: NVIDIA GH200 Superchip Accelerates Inference by 2x in Multiturn Interactions with Llama Models](https://developer.nvidia.com/blog/nvidia-gh200-superchip-accelerates-inference-by-2x-in-multiturn-interactions-with-llama-models/)

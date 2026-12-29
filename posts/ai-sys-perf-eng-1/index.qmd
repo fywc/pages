@@ -1,0 +1,591 @@
+---
+title: "AI 系统性能工程（1）"
+author: "Zerohertz（原文）"
+date: "2026-12-29"
+lang: zh-CN
+categories: [AI 系统, GPU, 性能优化]
+---
+
+原文：Zerohertz，[AI Systems Performance Engineering (1)](https://zerohertz.github.io/ai-sys-perf-eng-1/)。
+
+本文是 Zerohertz 对 Chris Fregly 同名书籍前两章的读书笔记的中文译文，并非书籍原文。文中的硬件规格、基准结果和路线图保留原文的叙述口径；有歧义的地方以译注标出。
+
+## 导言
+
+用 vLLM 或 SGLang 部署推理服务时，我一直很好奇：这些引擎下面的硬件到底是怎么运作的？虽然遇到问题时也会查一点，但通常是哪里卡住就查哪里，还没专门从头到尾梳理过。
+
+所以这回我把顺序倒过来，选了一本从硬件往上讲的书：Chris Fregly 的《AI Systems Performance Engineering》（O’Reilly，[1]）。我喜欢它把硬件、软件和大语言模型放在同一本书里，讲清楚三者如何配合。全书 20 章、1000 多页，从 Grace Blackwell 等新一代芯片出发，经过操作系统、CUDA 内核和 PyTorch，最后讲到大语言模型推理优化。
+
+这一篇涵盖第 1 章《导论与 AI 系统概览》和第 2 章《AI 系统硬件概览》。
+
+## 第 1 章：导论与 AI 系统概览
+
+模型规模从数百万参数跃升到数十亿，又迈入万亿级。每扩大一个数量级，模型就可能解锁质变般的新能力，但成本和资源需求也随之暴涨。
+
+到了这个规模，从系统里再挤出一点性能，就可能相当于省下数百万乃至数十亿美元。消除一个瓶颈，对训练吞吐量和推理延迟的改善可能远超预期。因此，书中的作者认为，AI 系统性能工程不只是让系统跑得更快，而是让原本做不到的事情变得可行，而且成本可承受。
+
+### AI 系统性能工程师
+
+AI 系统性能工程师负责模型及其运行系统的性能。工作范围从操作系统、内存层次、网络基础，一直延伸到 Python、C++、PyTorch、OpenAI Triton 和 CUDA。今天可能在看 GPU 内核的效率，明天就得去调操作系统的线程调度。
+
+书里反复强调一个让我印象很深的观点：硬件、软件和算法不能各自为战，而应该**协同设计（codesign）**。只盯着其中一层，就很难看清另外两层是怎样限制它的。
+
+![硬件、软件与算法的协同设计](https://zerohertz.github.io/images/ai-sys-perf-eng-1/codesign.svg)
+
+#### 基准测试与性能剖析
+
+第一步是测量训练和推理负载的延迟、吞吐量和内存占用。定位瓶颈时，需要结合 Nsight Systems [2]、Nsight Compute 和 PyTorch Profiler [3]，因为它们看到的是技术栈的不同层次。作者还建议把性能测试自动化，而不是只测一次，这样才能在开发周期早期发现性能回退。
+
+发现瓶颈后，还得追到根因。低效的 CUDA 内核、没必要的通信开销和负载不均衡，用的不是同一种药：可能要用 Transformer Engine [4][5] 改写矩阵计算，也可能要提高并行度，或调整注意力算法的内存管理 [6]。
+
+有时，一处小改动就够了。比如某个 Python 预处理步骤拖住了整个训练流水线，可以只用 C++ 重写这一段，或者改用 NVIDIA cuPyNumeric [7][8]。后者可直接替代 NumPy，并将数组运算分发到 CPU 和 GPU 上执行。
+
+#### 扩展分布式训练与推理
+
+这项工作要把研究阶段的小负载扩展到生产规模，从 8 张 GPU 扩到 8 万张，同时尽量控制额外开销和效率损失。
+
+训练用 NCCL [9][10] 优化 all-reduce 等集合通信；推理中，NIXL（NVIDIA Inference Xfer Library）[11] 负责跨 GPU 显存和存储层次的点对点传输。All-reduce、all-to-all 和 all-gather 则在训练和推理里都会遇到。
+
+数据并行、张量并行和流水线并行可以组合使用，把数据和计算合理地安排到不同节点。模型大到单卡放不下时，可能得为张量并行或流水线并行重新组织负载；如果是 MoE 模型，还可以采用专家并行。
+
+#### 高效管理资源
+
+要充分利用 CPU 核心、GPU 显存、互联带宽和存储 I/O：持续给 GPU 供数据，把线程绑定到指定 CPU 核心，减少上下文切换开销，并统筹显存使用，避免大模型运行时 OOM。
+
+如果任务用不满一整张 GPU，还可以通过 MIG（多实例 GPU）[12] 将它切分，提高整体利用率。
+
+#### 跨团队协作
+
+这份工作没法一个人做完。不仅要和研究人员、数据科学家、应用开发人员协作，也要和负责网络、存储等基础设施的团队打交道。
+
+为了提速改模型代码，需要和研究人员协调；要升级 GPU 驱动，则要找基础设施团队。哪怕只是换一个 CUDA 驱动或版本，都可能牵涉 DevOps、基础设施和支持团队。性能工程师就在这个交叉点上，得同时听得懂 AI、计算机科学和系统工程的语言。
+
+#### 透明与可复现
+
+信数据，不信猜测；把事情测出来，再公开测量结果，让别人能复现，并在此基础上继续改进。书里用 DeepSeek 在 Open-Source Week [13] 集中公开基础设施优化成果作为例子。
+
+MLPerf [14] 这样的行业基准可以量化协同设计带来的代际提升。在 MLPerf Training v5.0（2025）中，与同等级的 Hopper 集群相比，基于 Blackwell 的 GB200 NVL72 单 GPU 训练吞吐量最高达到约 2.6 倍。在 MLPerf Inference v5.0 中，得益于单卡性能提升和大得多的 NVLink 域，推理吞吐量约为 3.4 倍 [15]。不过，MLPerf 自己也提醒：跨平台比较时，不宜把单卡数字当成主要指标。正确的主指标是系统级端到端吞吐量，单卡数字只适合作为组件层面的参考。
+
+作者反对的是那种“我改了这个，好像快了一点”的优化。这个领域靠的是提出假设、用可复现的基准测量、修改、重新测量，再把整个过程公开。
+
+### DeepSeek：受美国硬件出口限制，仍训练出约 6800 亿参数的模型
+
+书从 2024 年末震动 AI 行业的 DeepSeek 讲起。受美国出口限制 [16] 影响，DeepSeek 无法使用最新的 Blackwell（B200、B300）或 Hopper（H100、H200），得用符合出口限制的 NVIDIA H800 训练前沿模型。
+
+H800 是 H100 的出口限制版本。书里大致只说 HBM 容量和带宽基本保留，削弱的是 NVLink 和 FP64。把同为 80 GB 的 PCIe 版本并排看，差别就更清楚了。
+
+| 项目 | H100 80 GB PCIe [17] | H800 80 GB PCIe [18] | 备注 |
+| --- | --- | --- | --- |
+| 显存 | 80 GB HBM2e | 80 GB HBM2e | 相同 |
+| 显存带宽 | 2 TB/s | 2 TB/s | 相同 |
+| NVLink | 600 GB/s（SXM 约 900 GB/s） | 400 GB/s（SXM 约 400 GB/s） | PCIe 版低约 33% |
+| FP64 | 26 TFLOPS | 0.8 TFLOPS | 约为 1/32 |
+| FP64 Tensor Core | 51 TFLOPS | 0.8 TFLOPS | 约为 1/64 |
+| FP32 | 51 TFLOPS | 51 TFLOPS | 相同 |
+| TF32 | 756 TFLOPS | 756 TFLOPS | 相同 |
+| FP16 / BF16 | 1,513 TFLOPS | 1,513 TFLOPS | 相同 |
+| FP8 / INT8 | 3,026 TFLOPS | 3,026 TFLOPS | 相同 |
+| TDP | 350 W | 350 W | 相同 |
+
+按计入稀疏加速的口径，从 TF32 到 FP8，AI 计算常用精度的数字完全相同；显存容量、显存带宽和 TDP 也一样。FP64 性能从 26 降到 0.8 TFLOPS，FP64 Tensor Core 从 51 降到 0.8 TFLOPS。对 HPC 来说这很要命，但 LLM 训练通常不用 FP64，真正受影响的是 NVLink。
+
+DeepSeek 实际用的是 SXM，不是 PCIe 版，书里的对比也是按 SXM 来的。H800 两种规格都是 400 GB/s，而 H100 [19] 的 SXM 版可达约 900 GB/s。因此实际少的不是表里的 33%，而是一半以上。计算性能基本保留，卡间通信受限，多 GPU 扩展就容易卡在互联上。
+
+读书时这里可能会让人困惑：书里说“H100 的显存带宽为 3.35 TB/s，而 H800 的吞吐量受限，数据传输慢得多”，很容易理解成 H800 的 HBM 更慢。实际上，在上下文中，受限的吞吐量说的是前面讲的 NVLink。作者在同一段前面也说两者的 HBM 容量和带宽大致相同，上表的两个 PCIe 版本都是 2 TB/s。
+
+即便如此，DeepSeek 还是在这套环境上训练出了约 6800 亿参数的混合专家（MoE）模型 DeepSeek-V3 [20][21][22]。每个 token 不用全部参数，只激活约 370 亿参数：路由器在 256 个路由专家里选 8 个，再加 1 个共享专家，一共使用 9 个专家。
+
+![DeepSeek-V3 的 MoE 路由](https://zerohertz.github.io/images/ai-sys-perf-eng-1/moe-routing.svg)
+
+DeepSeek 自己实现了 DualPipe [23] 并行算法，把计算与通信重叠起来，掩盖 H800 互联偏弱的问题。团队还编写了自定义 CUDA 内核，绕开一部分默认的 NCCL 集合操作，让传输和计算交错执行。这样训练出的 V3 在多个基准上的表现接近 GPT-4。
+
+再看成本，差距更明显。书里把 GPT-4 的训练费用估为约 1 亿美元，Gemini Ultra 约 1.91 亿美元。原文引述的说法是，DeepSeek 以 V3 为基础，用类似 OpenAI o1、o3 系列 [24] 的思路做出推理模型 R1，训练费用不到 600 万美元 [25]。Stanford HAI 的《AI Index 2024》[26] 把 GPT-4 估得低一些，约 7800 万美元，对 Gemini Ultra 的估计仍是 1.91 亿。不管用哪个估算，量级差异都在。不过，600 万美元到底只算了一次训练，还是涵盖了实验和完整的模型开发流程，仍有疑问。消息公布后，市场担心这种效率提升会降低对 NVIDIA 硬件的需求 [27]；NVIDIA 股价当天跌了约 17% [28]，足见这件事对市场的冲击。
+
+> 译注：DeepSeek-V3 技术报告 [22] 披露的约 557.6 万美元，是 V3 正式训练的 GPU 成本估算，不含此前研究和消融实验，也不能当成 R1 的完整研发或训练成本。
+
+2025 年 2 月的 Open-Source Week 上，DeepSeek 公开了不少优化成果，分别针对技术栈的不同层次：
+
+- **FlashMLA** [29]：用 CUDA C++ 编写的注意力内核。
+- **DeepGEMM** [30]：为 FP8 优化的矩阵乘法库。
+- **DeepEP** [31]：专为 MoE 设计的通信库。
+- **EPLB** [32]：专家并行负载均衡器，通过复制热门专家来分摊负载。
+- **DualPipe** [23]：双向流水线并行，把前向、反向计算与通信重叠，减少流水线气泡。
+- **3FS** [33]：Fire-Flyer 分布式文件系统。
+
+从内核到文件系统，整个栈都动过了。只优化其中一层，很难得到这样的结果。
+
+### 迈向 100 万亿参数模型
+
+100 万亿参数是贯穿全书的一个目标。它来自一个类比：人类新皮层的突触连接约有 100 万亿个，若把一个突触类比成一个模型参数，就得到这个规模。
+
+按书中的估算，用 29 万亿 token 训练一个 100 万亿参数的稠密模型，需要约 $1.2 \times 10^{29}$ 次浮点运算。光是内存就是一道大坎：
+
+$$
+100 \times 10^{12} \times 16\ \mathrm{bit} \div 8
+= 200\ \mathrm{TB} \approx 182\ \mathrm{TiB}
+$$
+
+这只是把 16 位权重放进去所需的空间，还没算激活值、优化器状态和输入。按原文的粗略估算，换成 B200（标称 192 GB，约 180 GB 可用），需要约 1000 张，也就是每节点 8 张卡时的约 125 个节点。换成 288 GB 的 B300，则降到约 700 张、约 86 个节点。这还只是为了把模型放进去，要实际训练，资源需求会更高。
+
+> 译注：原文把约 182 TiB 写成 182 TB；这里区分了二进制与十进制单位。GPU 数量沿用原文的量级估算。
+
+书里给出的办法是稀疏化，具体来说就是 MoE。每个 token 只激活一部分专家，在单 token 的激活规模基本不变时，即使总参数增加，每 token 的浮点运算量也可以大致维持不变。Google 的 Switch Transformer [34] 是一个 1.6 万亿参数的 MoE 模型，以更少的计算达到与稠密模型相当的准确率，训练速度约为可比稠密方案的 7 倍。
+
+### NVIDIA 的「机架里的 AI 超级计算机」
+
+为了应对这种规模，NVIDIA 开始按整机架销售系统，称之为“机架里的 AI 超级计算机”[35]。一柜装 36 个 Grace Blackwell Superchip，每个 Superchip 有一颗 72 核 Grace CPU 和两张 Blackwell GPU，所以全柜共有 36 颗 Grace CPU 和 72 张 Blackwell GPU。这就是 NVL72 的由来。
+
+| 项目 | 数值 |
+| --- | --- |
+| 算力 | FP4 约 1.44 EFLOPS，FP8 约 720 PFLOPS；按 2:1 结构化稀疏计算 |
+| HBM3e | 约 13.5 TB（192 GB × 72，原文口径） |
+| 总内存 | 约 30 TB，含 Grace CPU 内存 |
+| 功率 | 120–132 kW |
+
+比这些数字更关键的是，72 张 GPU 通过 NVLink 和 NVSwitch 连成了**一个 NVLink 域**。无论是用 PyTorch 训练，还是用 vLLM 推理，都可以把整柜作为一个整体来安排数据并行、张量并行、流水线并行和专家并行。不过，即使 CUDA Unified Memory 可以跨 NVLink 迁移页面或访问远端内存，远端的延迟和带宽也与本地不同，整柜不会真的变成一个性能均匀的内存设备。
+
+多柜还能连成超大规模集群。不适合自己买下整套设备的话，也可以在 AWS、GCP、Azure 或 CoreWeave 上点几下租用——当然，费用也不低。
+
+GB200 NVL72 只是这条产品路线上的一站。GB300 NVL72 Ultra [36] 把单卡 HBM3e 增至 288 GB，保留 72 卡 NVLink 域和约 130 TB/s 的带宽，往后还有路线图中的 2026 年 Vera Rubin VR200 和 2028 年 Feynman。虽然书主要讲 Grace Blackwell，但优化原则是前几代积累下来的，也会在后续世代继续适用和演进。学到的不是某一代芯片的专属技巧。
+
+实际布线和拓扑在第 2 章讲，代际路线图也在第 2 章末尾展开。
+
+### 理解硬件：软硬件协同设计
+
+“Mechanical sympathy”是软件工程师 Martin Thompson 提出的说法，灵感来自对赛车机械特性了如指掌的 F1 冠军 Jackie Stewart [37]。在计算领域，它说的是：**写软件时，深入理解软件所运行的硬件**。
+
+> 在计算领域，它指的是编写对底层硬件有深入认识的软件。在 AI 场景下，则是结合硬件能力共同设计和优化算法，以获得尽可能好的性能。
+
+FlashAttention [38][39] 是一个典型例子。它把 Transformer [40] 的注意力计算分块，减少对 GPU 显存的读写，长序列上的训练和推理都加速了 2–4 倍。显存占用也降了，长序列因此能处理得更快、更省，几乎一夜之间就成了多个库的默认选择。
+
+DeepSeek 在 DeepSeek-V2 提出的 MLA（多头潜在注意力）[41][42] 也是类似的思路：重组注意力计算，以更有效地利用 NVIDIA 的内存层次和 Tensor Core。2025 年公布的 CUDA 内核 FlashMLA [29]，在同一款 H800 上取得了比 FlashAttention 更高的吞吐量。
+
+反过来也一样。Transformer 和 FP8、FP4 等低精度计算流行后，NVIDIA 把 Transformer Engine 和低精度 Tensor Core 做进了硬件。注意力的 softmax 成为瓶颈后，还改进了负责指数运算的 SFU（特殊函数单元）。据 SemiAnalysis，Blackwell Ultra 上的这部分比原 Blackwell 快了 2.5 倍 [43]。硬件推动算法演进，算法又反过来推动硬件演进。
+
+### 衡量真正有用的吞吐量：Goodput
+
+浮点算力和 GPU 利用率数字很高，不代表时间都花在了有用的工作上。系统可能有大量时间在等通信、空转，或重跑失败任务。所以作者把 goodput 视为衡量成效的最终指标。Goodput 只算真正有用的吞吐量；Meta 分析两个内部机器学习集群 11 个月任务记录的论文 [44]，则使用“有效训练时间占比”来体现这一点。
+
+> 简单说，goodput 衡量单位时间内完成了多少有用工作，比如处理了多少 token、完成了多少推理请求。不直接贡献于模型训练或推理的活动不计入有用产出。
+
+例如，一个 8 卡节点在 10 秒内处理了 10 万个 token，goodput 就是 10,000 token/s。如果单卡理论上限是 1,500 token/s，8 卡就是 12,000 token/s，那么这个节点达到理论吞吐量的 83.3%：
+
+$$
+\text{Goodput 相对理论峰值的比例} = \frac{10{,}000}{1{,}500 \times 8} \approx 83.3\%
+$$
+
+NVIDIA 把分母对应的理论上限叫作 **Speed of Light（SOL）**。打开 Nsight Compute [45]，第一个部分就叫“GPU Speed Of Light”，报告各单元实际达到的吞吐相对于理论峰值的百分比。
+
+Meta 的论文显示，集群表面上利用率达 100%，但通信延迟、并行度不足、数据延迟和故障恢复等问题，实际上浪费了 70%–75% 的计算资源。任务抢占、网络热点和不可恢复的故障是主要原因。
+
+在大规模场景下，即使只把 goodput 提高 20%，也可能节省数百万美元硬件成本。按作者的说法，这就是性能工程师存在的理由。
+
+### 全书路线图与方法
+
+这是第一篇，顺手梳理一下全书接下来讲什么。
+
+| 章节 | 主题 | 主要内容 |
+| --- | --- | --- |
+| 第 3–5 章 | OS、网络和存储 | CPU 与内存绑定、NUMA、大页；Docker 容器和 Kubernetes 编排；GPU 环境的网络与存储 I/O 配置 |
+| 第 6–12 章 | CUDA 内核优化 | Occupancy、warp 效率、算术强度；内核内外的流水化、CUDA Graph；FlashAttention、MLA 等面向硬件的算法 |
+| 第 13–14 章 | PyTorch 与编译器 | PyTorch 性能剖析与扩展；PyTorch 编译器、OpenAI Triton、XLA 后端；DP、FSDP、TP、PP、CP、MoE；激活检查点、优化器状态分片、CPU 卸载 |
+| 第 15–19 章 | 推理 | Prefill/Decode 分离、KV Cache 传输；vLLM、SGLang、TensorRT-LLM、NVIDIA Dynamo、NIXL；投机解码、4 位量化、蒸馏、剪枝 |
+| 第 20 章 | AI 辅助优化 | 用 AI 优化 AI 系统、自我改进的智能体 |
+| 附录 | 检查清单 | 超过 175 项性能和成本优化建议 |
+
+第 13–14 章介绍 PyTorch 编译栈和基于 Python 的 OpenAI Triton，是因为从头写 CUDA 内核通常要求深入了解 C++，而这些编译工具降低了门槛。
+
+全书始终围绕实测展开：先摊开实际运行记录、案例、基准结果和剖析数据，定位瓶颈，再验证修改是否有效。最后的附录汇集了超过 175 项这样积累下来的性能和成本优化建议。
+
+### 本章要点
+
+- **衡量 goodput。** 不只看理论 FLOPS 或利用率，要看 GPU 多少时间真正在做有效计算。用 Nsight Systems、Nsight Compute 和 PyTorch Profiler 来测量并改善它。
+- **优先靠工程优化，别一味堆硬件。** DeepSeek 用互联受限的 H800，以低得多的成本训练了前沿模型。
+- **关注渐进优化在规模化后的影响。** 几个百分点的效率提升就可能省下数百万美元；反过来，重复计算或缓慢的数据流水线也会悄悄累积成本。
+- **用性能剖析驱动调优。** 先弄清楚瓶颈是计算、内存带宽、内存延迟、缓存未命中还是通信延迟，再对症下药。
+- **看全栈。** GPU、CPU、内存、网络、算法和库，只要一层薄弱，整套系统都可能被拖住。
+- **跟上硬件、软件和算法的演进。** 统一 CPU–GPU 内存、更快的互联、新精度格式，都会改变什么才是最优策略。
+
+### 小结
+
+规模上来后，优化就不是可有可无的了。它决定一个系统是能实际使用，还是根本用不了。传统的硬件或算法做法，到了这个量级都可能失灵。
+
+性能工程师可能今天做 GPU 性能剖析，明天研究网络拓扑，后天看算法复杂度。作者为这个跨领域角色选的座右铭，正是 mechanical sympathy：理解硬件，顺着它的特性写软件。
+
+## 第 2 章：AI 系统硬件概览
+
+本章从一个设想讲起：把一台超级计算机规模的 AI 硬件压进一个机架。我们来看看 NVIDIA 怎样把 CPU 和 GPU 集成到一个 Superchip，再把几十个这样的模块连成一柜 AI 超级计算机。
+
+先看 Grace CPU 和 Blackwell GPU 这两个基本组件，以及它们为什么能凭借紧密集成和大容量内存让 AI 工程师的工作更轻松。然后再看把 72 张 GPU 连在一起的网络，了解这套硬件如何支撑万亿参数模型的训练和服务部署。
+
+### CPU 与 GPU 组成的 Superchip
+
+NVIDIA 的扩展策略从把 CPU 和 GPU 放进同一模块开始。自 Hopper 世代起，它把基于 ARM 的 CPU 和 GPU 放到同一封装中。第一个实现 GH200（Grace Hopper）用了 1 颗 Grace CPU 和 1 张 Hopper GPU，GB200（Grace Blackwell）则是 1 颗 Grace CPU 配 2 张 Blackwell GPU。
+
+传统系统中，CPU 和 GPU 各自有独立的内存池，通过 PCIe 等相对慢的总线通信，需要反复复制数据。Superchip 用 NVLink-C2C（芯片间互联）[46] 打通了这堵墙。
+
+```{mermaid}
+flowchart TB
+    subgraph asis["传统 CPU + GPU"]
+        direction LR
+        ddr[("DDR5<br>主机内存")]
+        cpu1["CPU"]
+        gpu1["GPU"]
+        hbm1[("HBM3<br>80 GB")]
+        ddr---cpu1
+        cpu1---|"PCIe Gen5 x16<br>每方向约 64 GB/s"|gpu1
+        gpu1---|"约 3.35 TB/s"|hbm1
+    end
+    subgraph tobe["GB200 Superchip"]
+        direction LR
+        lpddr[("LPDDR5X<br>约 480 GB")]
+        cpu2["Grace CPU"]
+        gpuA["Blackwell GPU A"]
+        gpuB["Blackwell GPU B"]
+        hbmA[("HBM3e<br>192 GB")]
+        hbmB[("HBM3e<br>192 GB")]
+        lpddr---|"约 500 GB/s"|cpu2
+        cpu2---|"NVLink-C2C<br>约 900 GB/s"|gpuA
+        cpu2---|"NVLink-C2C<br>约 900 GB/s"|gpuB
+        gpuA---|"约 8 TB/s"|hbmA
+        gpuB---|"约 8 TB/s"|hbmB
+    end
+    asis ~~~ tobe
+```
+
+NVLink-C2C 的带宽约为 900 GB/s，而 PCIe Gen5 x16 是每方向约 64 GB/s，Gen6 x16 是每方向约 128 GB/s。NVLink-C2C 不仅带宽高，还支持缓存一致性。比较带宽时要注意，900 GB/s 是双向合计值，不能直接与 PCIe 的单向数字相除。
+
+CPU 和 GPU 可以一致地访问数据，不必显式复制就能直接读写对方的内存。NVIDIA 称这种能力为统一 CPU–GPU 内存，文中也提到 EGM（Extended GPU Memory，扩展 GPU 内存）。
+
+一个模块有接近 1 TB 的统一内存，因此即使 500 GB 的模型放不进单张卡的 HBM，也可以在同一个 Superchip 内利用扩展内存运行，不一定要显式拆分模型。
+
+不过，统一并不等于均匀。通过 NVLink-C2C 访问 LPDDR5X，比直接访问 HBM 延迟更高、带宽低约一个数量级。正确性上不必手动搬数据，性能上却值得主动管理数据放置和迁移。可以用异步预取（如 `cudaMemPrefetchAsync`）或分阶段做流水化，以减少缺页导致的停顿。
+
+#### NVIDIA Grace CPU
+
+这是 NVIDIA 基于 ARM Neoverse V2 设计的 CPU。它的时钟频率不算特别突出，优势在于约 500 GB/s 的内存带宽和超过 100 MB 的 L3 缓存。
+
+设计思路很简单：CPU 不能成为给 GPU 喂数据的瓶颈。它可以从存储流式读取数据，实时做分词、数据增强，再通过 NVLink-C2C 交给 GPU。随机内存访问或控制流复杂的代码等 GPU 不擅长的工作，则交给 CPU。
+
+另一个好处是，从 CPU 发起 GPU 内核时不必经过较慢的 PCIe 总线，内核启动也更快。
+
+#### NVIDIA Blackwell「双裸片」GPU
+
+B200 和 B300 不是单一裸片，而是把两块 GPU 裸片集成到一个多芯片模块（MCM）中。受半导体制造限制，单块裸片不能无限做大；把它拆成两块，再用高速互联连起来，就能扩大晶体管预算。
+
+| 项目 | Hopper H100 | Blackwell B200 |
+| --- | --- | --- |
+| 晶体管数 | 约 800 亿 | 约 2080 亿，每块裸片约 1040 亿 |
+| 显存 | 80 GB HBM3 | 192 GB HBM3e |
+| 显存带宽 | 约 3.35 TB/s | 约 8 TB/s（约 2.4 倍） |
+| L2 缓存 | 50 MB | 126 MB，每块裸片 63 MB |
+
+两块裸片由 10 TB/s 的裸片间互联 NV-HBI（High-Bandwidth Interface）连接，软件只看到一张 GPU。HBM3e 采用 8 层堆叠：8 块 3 GB DRAM 裸片垂直叠成一个 24 GB 堆栈；每块 GPU 裸片配 4 个堆栈，总共 8 个，得到 192 GB。原文指出，由于 ECC、系统固件和制造方面的限制，整整 192 GB 不会全部暴露给用户，实际可用约 180 GB。书后续也采用 180 GB 的口径。
+
+#### NVIDIA Tensor Core 与 Transformer Engine
+
+Tensor Core 是 SM（流式多处理器）中的矩阵运算专用单元。Blackwell 的 Tensor Core 支持 8 位和 4 位浮点格式。
+
+精度越低，同一时间内能做的运算就越多，数据占用也越小。Transformer Engine（TE）可以管理混合精度，但并不是所有框架都会自动决定每一层的精度。书中举例说，可以根据经验把对精度敏感的前几层保留为 FP16/BF16，把不那么敏感的后几层或大型嵌入矩阵以 FP8/FP4 执行。
+
+Hopper 的 TE 引入了 FP8，相对 FP16 把吞吐量提高至 2 倍；Blackwell 又引入 4 位格式 NVFP4，吞吐量最高可达 FP8 的 2 倍。仅看权重表示，位数减半意味着单参数的存储开销减半，同一张 GPU 就有机会放下更大的模型。
+
+原文用一个 1.8 万亿参数 MoE 模型的推理结果来说明代际差异。H100 系统每张 GPU 约为 3.4 token/s，首 token 延迟超过 5 秒；GB200 NVL72 则达到每张 GPU 约 150 token/s，首 token 延迟（TTFT）约 50 ms [47]。书里强调，这种数十倍级的差距不光来自芯片算力，FP4 和 NVLink 互联也共同发挥了作用。
+
+#### 流式多处理器、线程与 Warp
+
+要理解性能调优，得先看 GPU 内部的层次。
+
+SM [48][49] 可以粗略类比为 GPU 的“核心”。每个 SM 里有 FP32/INT32 运算单元、Tensor Core、加载/存储单元和 SFU。SM 以 **warp（线程束）** 为单位调度线程，一个 warp 由 32 个线程组成，以单指令多线程（SIMT）的方式执行；遇到分支分歧时，并非所有线程都执行同一路径。
+
+关键在于**隐藏延迟**：一个 SM 可以同时驻留几十个 warp。当某个 warp 在等全局内存访问时，SM 可以执行另一个就绪的 warp，用其他计算掩盖等待时间。
+
+```{mermaid}
+flowchart TB
+    subgraph sm0["SM 0"]
+        r0["寄存器（每线程）"]
+        s0["共享内存（每线程块）"]
+        c0["L1 缓存（每 SM）"]
+        r0<-->s0<-->c0
+    end
+    subgraph sm1["SM 1"]
+        r1["寄存器（每线程）"]
+        s1["共享内存（每线程块）"]
+        c1["L1 缓存（每 SM）"]
+        r1<-->s1<-->c1
+    end
+    dots["···"]
+    subgraph smn["SM N-1"]
+        rn["寄存器（每线程）"]
+        sn["共享内存（每线程块）"]
+        cn["L1 缓存（每 SM）"]
+        rn<-->sn<-->cn
+    end
+    l2["L2 缓存 · 126 MB（全 GPU 共享）"]
+    hbm[("全局内存 · HBM3e<br>180 GB")]
+    c0<-->l2
+    c1<-->l2
+    dots ~~~ l2
+    cn<-->l2
+    l2<-->|"片外访问"|hbm
+    style dots fill:none,stroke:none
+```
+
+寄存器、共享内存和 L1 缓存位于 SM 内：寄存器归线程使用，共享内存在同一线程块内共享，L1 服务于所在 SM。L2 则由整个 GPU 共享。优化的基本原则是尽可能把活跃数据留在更靠近计算单元的层级。哪怕 HBM 有 8 TB/s 的带宽，如果每次运算都得访存，片外访问延迟还是会让 GPU 停下来等。Blackwell 将 L2 做大到原来的 2.5 倍以上，原因就在这里。
+
+### 超大规模互联：把多张 GPU 连成一个整体
+
+GB200/GB300 NVL72 把 Superchip 扩展到 72 张 GPU。18 个计算托盘各有 2 个 Superchip，也就是 4 张 GPU 和 2 颗 CPU；全柜合计 72 张 GPU、36 颗 Grace CPU。另有 9 个交换托盘，各装 2 颗 NVSwitch，合计 18 颗 [50]。
+
+![NVL72 计算托盘](https://zerohertz.github.io/images/ai-sys-perf-eng-1/compute-tray.svg)
+
+一个托盘 [47] 就是一个节点。两个 Superchip 对称放置，两颗 Grace CPU 在托盘内直接相连。每个 Superchip 配两张 ConnectX 网卡 [51] 和本地 NVMe，网卡负责连向节点之外；4 张 GPU 则都接入 18 颗 NVSwitch。
+
+“NVL”来自 NVLink [52]。每张 GPU 有 18 个第五代 NVLink 端口，每端口双向合计 100 GB/s，每张 GPU 共 1.8 TB/s。18 条链路分别连到 18 颗 NVSwitch，构成全交叉互联。
+
+#### NVLink 与 NVSwitch
+
+```{mermaid}
+flowchart LR
+    gpuA["GPU A<br>72 张之一"]
+    sw["18 颗 NVSwitch<br>9 个交换托盘 × 2"]
+    gpuB["GPU B<br>72 张之一"]
+    gpuA-->|"NVLink 5 × 18<br>1.8 TB/s"|sw
+    sw-->|"单交换跳"|gpuB
+```
+
+这样，任意两张 GPU 之间只需经过一层交换：GPU → NVSwitch → GPU。原文给出的全柜聚合带宽约为 130 TB/s。
+
+#### 多 GPU 编程
+
+GPU 可以通过 NVLink 直接访问另一张 GPU 的显存，可以采用点对点访问，或者采用 PGAS（分区全局地址空间）编程模型。NVIDIA 面向 GPU 实现的 OpenSHMEM——NVSHMEM [53][54]——就是典型例子。
+
+有全局地址空间，并不意味着 **GPU 之间的缓存全局一致**。本节所说的缓存一致路径是经由 NVLink-C2C 连接的 CPU ↔ GPU 路径。GPU ↔ GPU 通信中的可见性与顺序，需要通过 NCCL、NVSHMEM 等软件栈提供的通信与同步语义来管理。
+
+跨节点通信用到 RDMA。NVIDIA 的 GPUDirect RDMA [55] 可通过 `nvidia-peermem` 驱动让网卡直接注册 GPU 显存，在网卡和显存之间执行 DMA，无需绕经主机 RAM。CPU 无须搬运数据，因此不会在节点间数据传输的这条路径上成为瓶颈。
+
+不过，GPUDirect RDMA 提供的是数据通路，本身不是原子操作 API。IBTA（InfiniBand 行业协会）[56] 把远端原子操作定义为 InfiniBand 和 RoCE 的可选特性。NVSHMEM 等上层库则在 RDMA 传输之上提供跨节点远端原子操作或单边通信。
+
+如果同样是 72 张卡，换成 9 台 8 卡 H100 服务器，再用 InfiniBand 连起来，会有什么差别？
+
+| 项目 | NVL72（柜内 NVLink） | H100 + InfiniBand |
+| --- | --- | --- |
+| 每 GPU 带宽 | 1.8 TB/s | 20–80 GB/s |
+| 小消息延迟 | 1–2 µs | 5–10 µs，或更高 |
+| 集合通信开销 | 百分之几 | 百分之几十 |
+
+InfiniBand 的低延迟放到 NVLink 面前也显得慢。在 NVL72 柜内，通信瓶颈大幅缓解；而在 InfiniBand 或以太网集群里，通信可能是主要瓶颈，需要更细的软件调优。书给出的建议是：
+
+> 设计和实现软件时，应充分利用 NVL72，把尽可能多的通信留在柜内，让它走高速 NVLink 和 NVSwitch。只有确实需要超出单柜的算力和内存容量时，再用较慢的 InfiniBand 或以太网进行跨柜通信。
+
+#### 用 NVIDIA SHARP 在网络内聚合
+
+NVSwitch ASIC 内置 SHARP（可扩展分层聚合与归约协议）引擎 [57][58]。像 all-reduce 这样的集合操作，可以交给交换芯片来做。
+
+部分结果不用先回到 GPU，而是在交换网络内合并。这样 GPU 可以专心做计算，网络上的总传输量也随之减少。分布式训练中，梯度聚合和参数同步所需的部分重活就被卸载了。
+
+![SHARP 分层归约](https://zerohertz.github.io/images/ai-sys-perf-eng-1/sharp.svg)
+
+柜内先由 NVSwitch 归约，跨柜的那部分再上送到 InfiniBand 交换机做一轮聚合，这就是名称里“分层”的由来。SHARP 被认为是 NVIDIA 于 2019–2020 年收购 Mellanox 所获得的最有影响力的技术之一。
+
+#### 跨机架和存储通信
+
+柜内由 NVLink 处理，但跨柜仍需要传统的网络硬件。
+
+每个计算节点都有高速网卡和 DPU（数据处理单元）。BlueField-3 DPU 负责线速包处理、RDMA 和 NVMe-oF（NVMe over Fabrics），把网络、存储、安全和管理相关工作从主机 CPU 卸载下来。大规模训练从存储服务器流式读取数据集时，DPU 可以协助把数据直接送到 GPU 显存，Grace CPU 则继续做预处理。
+
+每节点配 4 张 ConnectX-8 800 Gb/s 网卡，合计 3.2 Tbit/s，全柜约 57.6 Tbit/s。交换网络采用 Quantum-X800 InfiniBand 或 Spectrum-X800 Ethernet。
+
+按原文所述，最多 8 柜（576 张 GPU）可通过 NVLink Switch System 组成一个 NVLink 5 域，规模再大则用 InfiniBand 或以太网连接不同域。NVIDIA 将这种多机架部署称为 **AI 工厂**。
+
+#### 预集成机架整机
+
+这一套复杂设备以预集成机架交付。18 个计算节点、9 个 NVSwitch 托盘、内部 NVLink 布线、配电和冷却系统，都已组装和验证。柜内从上到下布置为 10 个计算托盘、9 个交换托盘、8 个计算托盘；交换机放在中间，可以缩短各 GPU 到 NVSwitch 的连线。
+
+接上设施供电、冷却水管和 InfiniBand 线缆即可，不用自己手工给 72 张 GPU 布 NVLink 线。用于集群管理的 Base Command Manager，以及 SLURM 和 Kubernetes，也随系统一并提供。
+
+#### 共封装光学：网络硬件的未来
+
+网络侧出现了 CPO（Co-Packaged Optics，共封装光学）。它把光发射组件放到交换芯片旁边，尽量缩短电信号路径。目标是把几百到几千柜连进同一个交换网络，而不让跨柜带宽成为瓶颈。
+
+### 算力密度与供电需求
+
+这一段可能是软件工程师不熟悉的领域，但读完就能明白，为什么作者反复用“协同设计”这个词。
+
+NVL72 整柜满载功率约 130 kW，比前代 AI 机架的 50–60 kW 高出一倍以上：
+
+$$
+18 \times 6\ \mathrm{kW} + 20\ \mathrm{kW} \approx 130\ \mathrm{kW}
+$$
+
+式中 20 kW 是 NVSwitch 和冷却的开销。8 柜就是约 1 MW，相当于一个小型数据中心的总容量。72 张 GPU 同时从空闲跳到满负荷，几毫秒内就可能拉起数十千瓦负载。为了避免电压跌落，需要电容缓冲或错峰启动，也可以把 GPU 加速频率的提升略微错开。
+
+### 液冷与风冷
+
+一柜 130 kW 是风冷难以应付的。单张 GPU 的散热就超过 1 kW，72 张摆在一起，单靠风冷得吹出近乎飓风级的气流。因此 NVL72 从一开始就是按液冷设计的。
+
+| 项目 | 数值 |
+| --- | --- |
+| 供液温度 | 20–30°C；温水冷却示例为 30°C 进水、45°C 出水 |
+| 流量 | 150–200 L/min，按温升 10–12°C 估算 |
+| GPU 温度 | 负载下 50–70°C |
+| 冷板设计散热 | 每 GPU 1,000 W，每 CPU 500 W |
+| 机架重量 | 约 1.3–1.4 吨，含冷却液 |
+
+Grace Blackwell 模块和 NVSwitch 芯片都配有冷板，软管、分液歧管和泵负责循环冷却液。柜内回路与数据中心冷却水回路之间，通过 CDU（冷却液分配单元）换热。
+
+1.4 吨差不多就是一辆小汽车压在几平方英尺的面积上，采用架空地板的数据中心必须核查地板承重。
+
+### 实际运行中的性能监控与利用率
+
+为了不让一柜价值数百万美元的设备空转，得持续观察它的使用情况。通过 DCGM（Data Center GPU Manager）[59][60] 可以追踪 GPU 利用率、显存使用、温度和 NVLink 吞吐量。比如 GPU 利用率只有 50%，可能意味着有相当一部分时间没在执行 GPU 工作，值得检查数据加载和同步。NVLink 如果经常跑满，通信很可能就是瓶颈。
+
+### 资源共享与调度
+
+很少有一个任务会用完全部 72 张卡。给 SLURM 或 Kubernetes 接上 NVIDIA 插件，就可以在同一柜中按任务分配 8、16 或 48 张卡。
+
+MIG [12] 还能在硬件层面切分单张物理 GPU。一张 Blackwell GPU 最多划分 7 个隔离的 MIG 实例，所以同一张 180 GB 的 GPU 可以同时服务多个小型推理任务。
+
+BlueField DPU 可以充当防火墙和虚拟交换机，隔离不同任务和用户的网络流量。这样，不同部门或外部客户也能安全地共享同一套系统的不同分区。
+
+### 升级硬件的投资回报
+
+几百万美元一套的设备，自然要算投资回报。书里给了个简单的例子。
+
+假设一个负载现在需要 100 张 H100。若单张 Blackwell 的速度至少是 H100 的 2 倍，使用 FP8/FP4 时还可能更快，那么 50 张就能处理同样的工作量。即便单卡比 H100 贵，买的数量少了一半，硬件支出也可能持平，甚至有所下降。
+
+功耗差距还会进一步拉开。假如 100 张 H100 需要 70 kW，那么 50 张 Blackwell 可能用 50 kW 就能做同样的事。一年下来电费能差几万美元，服务器少了，相关的 CPU、RAM 和网络开销也会随之下降。前提是有足够的负载让设备全天运行；在某些情况下，可能 1–2 年回本。
+
+还有不容易直接折算成金额的收益。比如原来因为显存不够而必须把模型拆到多张卡，如今不用拆了，软件会更简单，工程成本也会下降。
+
+### 展望未来：NVIDIA 路线图
+
+原文概括出的规律是：NVIDIA 每一代都会让某项指标翻倍。下表是文章写作时引用的路线图，而非对产品现状的更新。
+
+| 世代 | 原文所列时间 | 主要变化 |
+| --- | --- | --- |
+| Blackwell Ultra（B300/GB300）[36] | 写作时的当前世代 | 显存 288 GB；算力约 1.5 倍，推理吞吐提升 45%–50%；维持 NVLink 5 |
+| Vera Rubin（VR200）[43][61] | 2026 | Vera CPU（TSMC 3 nm、LPDDR6 约 1 TB/s）；Rubin GPU（HBM 约 13–14 TB/s），每块裸片约 200 个 SM；NVLink 6；整柜性能约 5 倍，功率约 600 kW |
+| Rubin Ultra（R300）[43] | 2027 | 4 裸片模块、16 个 HBM 堆栈，每模块约 1 TB；NVL144/NVL576；每柜约 3–4 EFLOPS |
+| Feynman [43] | 2028 | TSMC 2 nm、HBM5，可能采用 8 块裸片 |
+
+2027 年起的条目，书里也没写成已确定的事实。Rubin Ultra 的 4 裸片配置是“据一篇报道”，Feynman 的 2 nm 工艺和 8 裸片也分别属于“很可能”和“也许”的预测。
+
+#### Blackwell Ultra 与 Grace Blackwell Ultra
+
+B300 和 GB300 保留了 NVL72 的整体架构，可以视作直接替换的升级。B300 单卡显存是 288 GB，相对 B200 的 192 GB 标称容量增加 50%；若与前文的 180 GB 可用容量相比，则增加 60%。AI 算力约为 1.5 倍，芯片内用于注意力计算和 NVFP4 的加速单元也增强了。原文给出的推理吞吐提升是 45%–50%。
+
+一柜 GB300 NVL72 包括 36 个 Grace Blackwell Ultra 模块，每模块含 2 张 GPU 和 1 颗 CPU。HBM 总计约 20.7 TB（288 GB × 72），DDR 总计约 18 TB（500 GB × 36），两者合计约 38 TB。柜内依旧使用与 GB200 NVL72 同代的 NVLink 5 和 NVSwitch。整体架构没有改，只是提高了 SM 数量、显存容量和时钟频率。
+
+#### Vera Rubin Superchip（2026）
+
+这一代以发现暗物质证据的天文学家 Vera Rubin 命名。Vera 是接替 Grace 的 ARM CPU，Rubin 是接替 Blackwell 的 GPU。VR200 把 1 颗 Vera 和 2 张 Rubin 放在一起，延续了 Superchip 的设计。
+
+Vera 采用 TSMC 3 nm 工艺，增加了 CPU 核心，LPDDR6 带宽约为 1 TB/s。Rubin 的 HBM 带宽预期升至约 13–14 TB/s，NVLink 则进入第 6 代，CPU–GPU 与 GPU–GPU 的带宽预计会再翻倍。也有观点认为，互联规模可能超过 GB200/GB300 NVL72 八柜 576 张 GPU 的水平。
+
+这一代的多数指标预期再上一个台阶，Rubin GPU 的 SM 数量每块裸片约为 200 个。按原文转述，整柜性能可达 GB200/GB300 NVL72 的 5 倍，但功率也接近 5 倍，约 600 kW。
+
+还有个有意思的推测：对大型模型来说，288 GB HBM 仍然不够，因此可以把 LPDDR 直接装到 GPU 模块基板上，做成 GPU 专用的第二层内存。这样每个 GPU 模块就有约 550 GB 缓存一致的统一内存（288 GB HBM + 256 GB LPDDR），CPU 与 GPU 内存之间的界线也会进一步淡化。
+
+#### Rubin Ultra 与 Vera Rubin Ultra（2027）
+
+一年后出 Ultra 版本，是又一次类似的迭代。原文援引报道称，这一代可能换成 4 裸片 GPU 模块，把两个双裸片 Rubin 封装组合起来。一个 R300 模块有 4 块裸片和 16 个 HBM 堆栈，模块 HBM 达到 1 TB；与双裸片 B300 相比，核心数量预计翻倍。
+
+按该报道的口径，Vera Rubin NVL144 的 36 个模块共装有 144 块裸片，NVL576 再把规模扩大 4 倍。文章据此估算，到 2027 年，一柜可能达到 3–4 EFLOPS，GPU HBM 加总达到约 165 TB（288 GB × 576）。这些数字仍带有推测成分。
+
+#### Feynman GPU（2028）：每年让某项指标翻倍
+
+Rubin 后一代代号为 Feynman，路线图排在 2028 年。已知信息不多，可能会采用 TSMC 2 nm 和 HBM5，在模块中加入更多 DDR，裸片数也可能从 4 块增至 8 块。
+
+书中预计，到 2028 年，推理会成为 AI 的主要负载，因为推理时展开的推理过程可能需要比早期模型多几百到几千倍的计算。因此，芯片设计也可能更多面向大规模推理的效率。新的数值格式、更大的片上存储和直接集成到封装中的光互联，都是可能的方向。
+
+回过头看，NVIDIA 每一代都在大幅提升某项指标：Blackwell 的裸片数增至 2 块，每 GPU 的 NVLink 双向总带宽从约 900 GB/s 提高到约 1.8 TB/s，显存又从 Blackwell 的约 180 GB 可用容量增至 Ultra 的 288 GB。几代叠加下来，效果相当可观。
+
+### 本章要点
+
+- **集成式 Superchip 架构。** 将基于 ARM 的 Grace CPU 与 GPU 集成到同一模块，形成统一内存空间，减少手动搬运数据的需要。
+- **统一内存架构。** 支持缓存一致性的互联减少了显式管理 CPU–GPU 数据搬运的负担，让开发者可以把精力放到算法上。
+- **高速互联。** NVLink-C2C、NVLink 5 和 NVSwitch 提升柜内带宽、降低延迟，让多张 GPU 可以作为一个整体协作。
+- **高密度超大规模系统（NVL72）。** 一柜放下 72 张 GPU，同时提供大容量内存和算力。
+- **冷却和电力管理。** 用精心设计的液冷和配电来支撑约 130 kW 的机架。
+- **性能和效率的提升。** 与 Hopper H100 相比，计算和显存带宽约为 2–2.5 倍。使用 FP4 Tensor Core 和 Transformer Engine 后，特定场景的推理可加速约 30 倍 [47]。
+- **现代软件栈支持。** 统一内存管理和原生 FP8/FP4 支持，可以让一些工作负载以较少的代码改动获得性能提升。
+- **后续路线图。** 从 Blackwell Ultra 到 Vera Rubin、Rubin Ultra 和 Feynman，关键指标预计持续提升。
+
+### 小结
+
+从 Grace Blackwell Superchip、NVLink 交换网络到液冷，NVL72 的所有组件都是围绕加速 AI 负载共同设计的。CPU 和 GPU 紧密集成，减轻了数据传输瓶颈；数十张 GPU 用高速网络连成一个整体；内存层次得到了扩展，连功耗和散热也被纳入了同一套设计。
+
+代价并不小：要有专门的设施、供电与冷却方案，也要有能真正利用这套硬件的软件。作为回报，以前要训一个月的模型，有机会几天训完；以前要等几秒的推理，有机会进入毫秒级实时响应。
+
+这一章最后还是落在协同设计上。硬件既然是围绕 AI 共同设计的，软件和工作方法也得结合硬件来设计。下一章将从硬件转向软件。
+
+## 结语
+
+我以前能解释 vLLM 为什么快，也大致知道底下 HBM 与 L2 之间发生了什么。读完这两章，能更具体地理解 `model.cuda()` 这一行下面发生了什么，还挺开心的。
+
+下一篇会讲第 3 章《面向 GPU 环境的操作系统、Docker 和 Kubernetes 调优》。从 NUMA、CPU 绑核和大页，到 MIG 和 Kubernetes Topology Manager，都是在 Kubernetes 上跑 GPU 时可以着手调整的地方。
+
+## 参考资料
+
+1.  [GitHub: cfregly/ai-performance-engineering](https://github.com/cfregly/ai-performance-engineering)
+2.  [NVIDIA: Nsight Systems](https://developer.nvidia.com/nsight-systems)
+3.  [PyTorch: torch.profiler](https://docs.pytorch.org/docs/stable/profiler.html)
+4.  [GitHub: NVIDIA/TransformerEngine](https://github.com/NVIDIA/TransformerEngine)
+5.  [NVIDIA: Transformer Engine Documentation](https://docs.nvidia.com/deeplearning/transformer-engine/index.html)
+6.  [Wikipedia: Attention (machine learning)](https://en.wikipedia.org/wiki/Attention_%28machine_learning%29)
+7.  [GitHub: nv-legate/cupynumeric](https://github.com/nv-legate/cupynumeric)
+8.  [NVIDIA: cuPyNumeric Documentation](https://docs.nvidia.com/cupynumeric/)
+9.  [GitHub: NVIDIA/nccl](https://github.com/NVIDIA/nccl)
+10.  [NVIDIA: NCCL User Guide](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/index.html)
+11.  [GitHub: ai-dynamo/nixl](https://github.com/ai-dynamo/nixl)
+12.  [NVIDIA: Multi-Instance GPU (MIG) User Guide](https://docs.nvidia.com/datacenter/tesla/mig-user-guide/latest/)
+13.  [GitHub: deepseek-ai/open-infra-index](https://github.com/deepseek-ai/open-infra-index)
+14.  [MLCommons: MLPerf Benchmarks](https://mlcommons.org/benchmarks/)
+15.  [NVIDIA: MLPerf Benchmarks](https://www.nvidia.com/en-us/data-center/resources/mlperf-benchmarks/)
+16.  [CNBC: U.S. curbs export of more AI chips, including Nvidia H800, to China](https://www.cnbc.com/2023/10/17/us-bans-export-of-more-ai-chips-including-nvidia-h800-to-china.html)
+17.  [Lenovo: ThinkSystem NVIDIA H100 PCIe Gen5 GPUs Product Guide](https://lenovopress.lenovo.com/lp1732-thinksystem-nvidia-h100-pcie-gen5-gpu)
+18.  [Lenovo: ThinkSystem NVIDIA H800 PCIe Gen5 GPUs Product Guide](https://lenovopress.lenovo.com/lp1814-thinksystem-nvidia-h800-pcie-gen5-gpu)
+19.  [NVIDIA: H100 Tensor Core GPU](https://www.nvidia.com/en-us/data-center/h100/)
+20.  [GitHub: deepseek-ai/DeepSeek-V3](https://github.com/deepseek-ai/DeepSeek-V3)
+21.  [Hugging Face: deepseek-ai/DeepSeek-V3](https://huggingface.co/deepseek-ai/DeepSeek-V3)
+22.  [arXiv 2024: DeepSeek-V3 Technical Report](https://arxiv.org/abs/2412.19437)
+23.  [GitHub: deepseek-ai/DualPipe](https://github.com/deepseek-ai/DualPipe)
+24.  [OpenAI: Solving complex problems with OpenAI o1 models](https://openai.com/business/solving-complex-problems-with-openai-o1-models/)
+25.  [Forbes: The $6 Million AI Bombshell: How DeepSeek Shook Wall Street And AI Leadership](https://www.forbes.com/sites/markminevich/2025/02/06/the-6-million-ai-bombshell-how-deepseek-shook-wall-street-and-ai-leadership/)
+26.  [Stanford HAI: AI Index Report 2024](https://hai.stanford.edu/ai-index/2024-ai-index-report)
+27.  [Voronoi: DeepSeek R1 Upsets AI Market With Low Prices](https://www.voronoiapp.com/innovation/DeepSeek-R1-Upsets-AI-Market-With-Low-Prices-3846)
+28.  [Reuters: China’s DeepSeek sets off Nvidia investor panic over US export controls](https://www.reuters.com/technology/chinas-deepseek-sets-off-ai-market-rout-2025-01-27/)
+29.  [GitHub: deepseek-ai/FlashMLA](https://github.com/deepseek-ai/FlashMLA)
+30.  [GitHub: deepseek-ai/DeepGEMM](https://github.com/deepseek-ai/DeepGEMM)
+31.  [GitHub: deepseek-ai/DeepEP](https://github.com/deepseek-ai/DeepEP)
+32.  [GitHub: deepseek-ai/EPLB](https://github.com/deepseek-ai/EPLB)
+33.  [GitHub: deepseek-ai/3FS](https://github.com/deepseek-ai/3FS)
+34.  [arXiv 2021: Switch Transformers: Scaling to Trillion Parameter Models with Simple and Efficient Sparsity](https://arxiv.org/abs/2101.03961)
+35.  [NVIDIA: GB200 NVL72](https://www.nvidia.com/en-us/data-center/gb200-nvl72/)
+36.  [NVIDIA: GB300 NVL72](https://www.nvidia.com/en-us/data-center/gb300-nvl72/)
+37.  [Wikipedia: Jackie Stewart](https://en.wikipedia.org/wiki/Jackie_Stewart)
+38.  [GitHub: Dao-AILab/flash-attention](https://github.com/Dao-AILab/flash-attention)
+39.  [NeurIPS 2022: FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness](https://arxiv.org/abs/2205.14135)
+40.  [Wikipedia: Transformer (deep learning architecture)](https://en.wikipedia.org/wiki/Transformer_%28deep_learning_architecture%29)
+41.  [GitHub: deepseek-ai/DeepSeek-V2](https://github.com/deepseek-ai/DeepSeek-V2)
+42.  [arXiv 2024: DeepSeek-V2: A Strong, Economical, and Efficient Mixture-of-Experts Language Model](https://arxiv.org/abs/2405.04434)
+43.  [SemiAnalysis: NVIDIA GTC 2025 - Built For Reasoning, Vera Rubin, Kyber, CPO, Dynamo Inference, Jensen Math, Feynman](https://newsletter.semianalysis.com/p/nvidia-gtc-2025-built-for-reasoning-vera-rubin-kyber-cpo-dynamo-inference-jensen-math-feynman)
+44.  [arXiv 2024: Revisiting Reliability in Large-Scale Machine Learning Research Clusters](https://arxiv.org/abs/2410.21680)
+45.  [NVIDIA: Nsight Compute Profiling Guide (GPU Speed Of Light)](https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html)
+46.  [NVIDIA: NVLink-C2C Chip Interconnect Technology](https://www.nvidia.com/en-us/data-center/nvlink-c2c/)
+47.  [NVIDIA: GB200 NVL72 Delivers Trillion-Parameter LLM Training and Real-Time Inference](https://developer.nvidia.com/blog/nvidia-gb200-nvl72-delivers-trillion-parameter-llm-training-and-real-time-inference/)
+48.  [Modal: GPU Glossary - Streaming Multiprocessor](https://modal.com/gpu-glossary/device-hardware/streaming-multiprocessor)
+49.  [CUDO Compute: NVIDIA GB200 - Everything you need to know](https://www.cudocompute.com/blog/nvidia-gb200-everything-you-need-to-know)
+50.  [FiberMall: NVIDIA GB200 Superchip](https://www.fibermall.com/blog/nvidia-gb200-superchip.htm)
+51.  [Wikipedia: Network interface controller](https://en.wikipedia.org/wiki/Network_interface_controller)
+52.  [NVIDIA: NVLink and NVLink Switch](https://www.nvidia.com/en-us/data-center/nvlink/)
+53.  [GitHub: NVIDIA/nvshmem](https://github.com/NVIDIA/nvshmem)
+54.  [NVIDIA: NVSHMEM Documentation](https://docs.nvidia.com/nvshmem/api/index.html)
+55.  [NVIDIA: GPUDirect RDMA](https://docs.nvidia.com/cuda/gpudirect-rdma/)
+56.  [InfiniBand Trade Association (IBTA)](https://infinibandta.org/)
+57.  [NVIDIA: Scalable Hierarchical Aggregation and Reduction Protocol (SHARP)](https://networking-docs.nvidia.com/software/accelerator-software)
+58.  [NVIDIA: Advancing Performance with NVIDIA SHARP In-Network Computing](https://developer.nvidia.com/blog/advancing-performance-with-nvidia-sharp-in-network-computing/)
+59.  [GitHub: NVIDIA/DCGM](https://github.com/NVIDIA/DCGM)
+60.  [NVIDIA: Data Center GPU Manager (DCGM) User Guide](https://docs.nvidia.com/datacenter/dcgm/latest/user-guide/index.html)
+61.  [NVIDIA: Vera Rubin Platform](https://www.nvidia.com/en-us/data-center/technologies/rubin/)
