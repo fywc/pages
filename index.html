@@ -2,17 +2,23 @@
 <html xmlns="http://www.w3.org/1999/xhtml" lang="en" xml:lang="en"><head>
 
 <meta charset="utf-8">
-<meta name="generator" content="quarto-1.8.26">
+<meta name="generator" content="quarto-1.11.10">
 
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
 
 
 <title>fywc’s Blog</title>
 <style>
-code{white-space: pre-wrap;}
+/* Default styles provided by pandoc.
+** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
+*/
 span.smallcaps{font-variant: small-caps;}
-div.columns{display: flex; gap: min(4vw, 1.5em);}
-div.column{flex: auto; overflow-x: auto;}
+div.columns{display: flex; gap: 1.5em;}
+div.column{flex: auto;}
+@media screen {
+div.columns{gap: min(4vw, 1.5em);}
+div.column{overflow-x: auto;}
+}
 div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
 ul.task-list{list-style: none;}
 ul.task-list li input[type="checkbox"] {
@@ -34,15 +40,15 @@ ul.task-list li input[type="checkbox"] {
 <script src="site_libs/quarto-listing/quarto-listing.js"></script>
 <script src="site_libs/quarto-html/quarto.js" type="module"></script>
 <script src="site_libs/quarto-html/tabsets/tabsets.js" type="module"></script>
-<script src="site_libs/quarto-html/axe/axe-check.js" type="module"></script>
+<script src="site_libs/quarto-html/scrollable-regions/scrollable-regions.js" type="module"></script>
 <script src="site_libs/quarto-html/popper.min.js"></script>
 <script src="site_libs/quarto-html/tippy.umd.min.js"></script>
 <script src="site_libs/quarto-html/anchor.min.js"></script>
 <link href="site_libs/quarto-html/tippy.css" rel="stylesheet">
-<link href="site_libs/quarto-html/quarto-syntax-highlighting-587c61ba64f3a5504c4d52d930310e48.css" rel="stylesheet" id="quarto-text-highlighting-styles">
+<link href="site_libs/quarto-html/quarto-syntax-highlighting-c93025ad43199b37c97217bfed81a3d5.css" rel="stylesheet" id="quarto-text-highlighting-styles">
 <script src="site_libs/bootstrap/bootstrap.min.js"></script>
 <link href="site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
-<link href="site_libs/bootstrap/bootstrap-fa6ebe1abc24c69c1ddb9a141d0fa116.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+<link href="site_libs/bootstrap/bootstrap-bdf7eb148c7129efa3733885d24bdf3a.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
 <script id="quarto-search-options" type="application/json">{
   "location": "navbar",
   "copy-button": false,
@@ -81,7 +87,8 @@ ul.task-list li input[type="checkbox"] {
 
     const options = {
       valueNames: ['listing-title','listing-author','listing-date','listing-image','listing-description','listing-categories',{ data: ['index'] },{ data: ['categories'] },{ data: ['listing-date-sort'] },{ data: ['listing-file-modified-sort'] }],
-      
+      page: 18,
+    pagination: { item: "<li class='page-item'><a class='page page-link' href='#'></a></li>" },
       searchColumns: ["listing-title","listing-author","listing-date","listing-image","listing-description","listing-categories"],
     };
 
@@ -92,16 +99,10 @@ ul.task-list li input[type="checkbox"] {
       window['quarto-listing-loaded']();
     }
   });
-
-  window.addEventListener('hashchange',() => {
-    if (window['quarto-listing-loaded']) {
-      window['quarto-listing-loaded']();
-    }
-  })
   </script>
 
   <script src="https://cdnjs.cloudflare.com/polyfill/v3/polyfill.min.js?features=es6"></script>
-  <script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml-full.js" type="text/javascript"></script>
+  <script defer="" src="https://cdn.jsdelivr.net/npm/mathjax@4/tex-chtml.js" type="text/javascript"></script>
 
 <script type="text/javascript">
 const typesetMath = (el) => {
@@ -133,19 +134,18 @@ window.Quarto = {
 <link rel="stylesheet" href="styles.css">
 </head>
 
-<body class="nav-fixed quarto-light">
+<body class="nav-fixed quarto-light"><a id="quarto-skip-link" class="visually-hidden-focusable" href="#quarto-document-content">Skip to main content</a>
 
 <div id="quarto-search-results"></div>
   <header id="quarto-header" class="headroom fixed-top quarto-banner">
-    <nav class="navbar navbar-expand-lg " data-bs-theme="dark">
+    <nav class="navbar navbar-expand-lg " data-bs-theme="dark" aria-label="Site">
       <div class="navbar-container container-fluid">
       <div class="navbar-brand-container mx-auto">
     <a class="navbar-brand" href="./index.html">
     <span class="navbar-title">fywc’s Blog</span>
     </a>
   </div>
-            <div id="quarto-search" class="" title="Search"></div>
-          <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarCollapse" aria-controls="navbarCollapse" role="menu" aria-expanded="false" aria-label="Toggle navigation" onclick="if (window.quartoToggleHeadroom) { window.quartoToggleHeadroom(); }">
+          <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarCollapse" aria-controls="navbarCollapse" aria-expanded="false" aria-label="Toggle navigation" onclick="if (window.quartoToggleHeadroom) { window.quartoToggleHeadroom(); }">
   <span class="navbar-toggler-icon"></span>
 </button>
           <div class="collapse navbar-collapse" id="navbarCollapse">
@@ -168,6 +168,7 @@ window.Quarto = {
           </div> <!-- /navcollapse -->
             <div class="quarto-navbar-tools">
 </div>
+            <div id="quarto-search" class="" title="Search"></div>
       </div> <!-- /container-fluid -->
     </nav>
 </header>
@@ -193,9 +194,9 @@ window.Quarto = {
 <!-- margin-sidebar -->
     <div id="quarto-margin-sidebar" class="sidebar margin-sidebar">
         
-    <h5 class="quarto-listing-category-title">Categories</h5><div class="quarto-listing-category category-default"><div class="category" data-category="">All <span class="quarto-category-count">(17)</span></div><div class="category" data-category="YW5hbHlzaXM=">analysis <span class="quarto-category-count">(4)</span></div><div class="category" data-category="Y29kZQ==">code <span class="quarto-category-count">(4)</span></div><div class="category" data-category="TGludXg=">Linux <span class="quarto-category-count">(1)</span></div><div class="category" data-category="bmV3cw==">news <span class="quarto-category-count">(6)</span></div><div class="category" data-category="VkZJTw==">VFIO <span class="quarto-category-count">(1)</span></div></div></div>
+    <h5 class="quarto-listing-category-title">Categories</h5><div class="quarto-listing-category category-default"><div class="category" data-category="">All <span class="quarto-category-count">(20)</span></div><div class="category" data-category="QUklMjAlRTclQjMlQkIlRTclQkIlOUY=">AI 系统 <span class="quarto-category-count">(3)</span></div><div class="category" data-category="YW5hbHlzaXM=">analysis <span class="quarto-category-count">(4)</span></div><div class="category" data-category="Y29kZQ==">code <span class="quarto-category-count">(4)</span></div><div class="category" data-category="R1BV">GPU <span class="quarto-category-count">(3)</span></div><div class="category" data-category="TGludXg=">Linux <span class="quarto-category-count">(1)</span></div><div class="category" data-category="bmV3cw==">news <span class="quarto-category-count">(6)</span></div><div class="category" data-category="VkZJTw==">VFIO <span class="quarto-category-count">(1)</span></div><div class="category" data-category="JUU2JTgwJUE3JUU4JTgzJUJEJUU0JUJDJTk4JUU1JThDJTk2">性能优化 <span class="quarto-category-count">(3)</span></div></div></div>
 <!-- main -->
-<main class="content quarto-banner-title-block column-page-left" id="quarto-document-content">
+<main class="content quarto-banner-title-block column-page-left" id="quarto-document-content" tabindex="-1">
 
 
 
@@ -207,148 +208,15 @@ window.Quarto = {
 
 <div class="quarto-listing quarto-listing-container-grid" id="listing-listing">
 <div class="list grid quarto-listing-cols-3">
-<div class="g-col-1" data-index="0" data-listing-file-modified-sort="1764775672505" data-listing-reading-time-sort="5" data-listing-word-count-sort="864">
-<a href="./posts/NVIDIA历代芯片架构简述/NVIDIA历代芯片架构简述.html" class="quarto-grid-link">
-<div class="quarto-grid-item card h-100 card-left">
-<p class="card-img-top"><img src="posts/NVIDIA历代芯片架构简述/image/image_lNeU_pubJY.png" style="height: 150px;"  class="thumbnail-image card-img"/></p>
-<div class="card-body post-contents">
-<h5 class="no-anchor card-title listing-title">
-NVIDIA历代芯片架构简述
-</h5>
-<div class="card-text listing-description delink">
-1999 年，英伟达发明了 GPU（graphics processing unit），英伟达 GPU 从 Fermi 到 Blackwell 共 9 代架构，时间跨度从 2010 年至 2024…
-</div>
-<div class="card-attribution card-text-small start">
-<div class="listing-author">
-
-</div>
-</div>
-</div>
-</div></a>
-</div>
-<div class="g-col-1" data-index="1" data-listing-file-modified-sort="1764775672505" data-listing-reading-time-sort="5" data-listing-word-count-sort="978">
-<a href="./posts/CUDA异步拷贝的隐式同步机制/CUDA异步拷贝的隐式同步机制.html" class="quarto-grid-link">
-<div class="quarto-grid-item card h-100 card-left">
-<p class="card-img-top"><img src="posts/CUDA异步拷贝的隐式同步机制/image/image_oZoOPz4aJG.png" style="height: 150px;"  class="thumbnail-image card-img"/></p>
-<div class="card-body post-contents">
-<h5 class="no-anchor card-title listing-title">
-CUDA异步拷贝的隐式同步机制
-</h5>
-<div class="card-text listing-description delink">
-cudaMemcpyAsync 是 CUDA 运行时 API 中一个非常重要的函数，用于在主机（Host）和设备（Device）之间异步地复制内存数据。与同步版本 cudaMemcpy 不同，cudaMemcpyAsync 可以在不阻塞主机线程的情况下启动数据传输，从而实现计算与数据传输的重叠（overlap），提升程序整体性能。
-</div>
-<div class="card-attribution card-text-small start">
-<div class="listing-author">
-
-</div>
-</div>
-</div>
-</div></a>
-</div>
-<div class="g-col-1" data-index="2" data-listing-file-modified-sort="1764775672541" data-listing-reading-time-sort="2" data-listing-word-count-sort="252">
-<a href="./posts/vLLM：V0到V1的核心升级/vLLM从V0到V1的核心升级.html" class="quarto-grid-link">
-<div class="quarto-grid-item card h-100 card-left">
-<p class="card-img-top"><img src="posts/vLLM：V0到V1的核心升级/image/image_rzhCHyCOcw.png" style="height: 150px;"  class="thumbnail-image card-img"/></p>
-<div class="card-body post-contents">
-<h5 class="no-anchor card-title listing-title">
-vLLM从V0到V1的核心升级
-</h5>
-<div class="card-text listing-description delink">
-vLLM在V1版本上进行了较大的代码重构，本文将分析架构演进的内容与原因。
-</div>
-<div class="card-attribution card-text-small start">
-<div class="listing-author">
-
-</div>
-</div>
-</div>
-</div></a>
-</div>
-<div class="g-col-1" data-index="3" data-listing-file-modified-sort="1764775672760" data-listing-reading-time-sort="6" data-listing-word-count-sort="1119">
-<a href="./posts/死锁活锁饥饿/Deadlock-Livelock-Starvation.html" class="quarto-grid-link">
-<div class="quarto-grid-item card h-100 card-left">
-<div class="listing-item-img-placeholder card-img-top" style="height: 150px;">&nbsp;</div>
-<div class="card-body post-contents">
-<h5 class="no-anchor card-title listing-title">
-Deadlock-Livelock-Starvation
-</h5>
-<div class="card-text listing-description delink">
-In a multiprogramming environment, more than one process may compete for a finite set of resources. If a process requests for a resource and the resource is not presently…
-</div>
-<div class="card-attribution card-text-small start">
-<div class="listing-author">
-
-</div>
-</div>
-</div>
-</div></a>
-</div>
-<div class="g-col-1" data-index="4" data-listing-file-modified-sort="1764775672513" data-listing-reading-time-sort="9" data-listing-word-count-sort="1603">
-<a href="./posts/PD分离架构简述/prefill-decode-p-d-disaggregated-architectures.html" class="quarto-grid-link">
-<div class="quarto-grid-item card h-100 card-left">
-<div class="listing-item-img-placeholder card-img-top" style="height: 150px;">&nbsp;</div>
-<div class="card-body post-contents">
-<h5 class="no-anchor card-title listing-title">
-Prefill-Decode Disaggregated Architectures
-</h5>
-<div class="card-text listing-description delink">
-Prefill-Decode (P/D) Disaggregated Architectures constitute a leading paradigm for optimizing large language model (LLM) inference at scale. By decoupling the…
-</div>
-<div class="card-attribution card-text-small start">
-<div class="listing-author">
-
-</div>
-</div>
-</div>
-</div></a>
-</div>
-<div class="g-col-1" data-index="5" data-listing-file-modified-sort="1764775672513" data-listing-reading-time-sort="4" data-listing-word-count-sort="701">
-<a href="./posts/TMA异步单元分析/TMA异步单元分析.html" class="quarto-grid-link">
-<div class="quarto-grid-item card h-100 card-left">
-<p class="card-img-top"><img src="posts/TMA异步单元分析/image/5b27d6abfcb67871230c55dc209a2e9e_7IuOjj8Lgm.png" style="height: 150px;"  class="thumbnail-image card-img"/></p>
-<div class="card-body post-contents">
-<h5 class="no-anchor card-title listing-title">
-TMA异步单元分析
-</h5>
-<div class="card-text listing-description delink">
-GPU中，数据储存在Global Memory（一般为HBM，下称GMEM），计算单元（CUDA core/ Tensor core）位于SM中，数据需要搬运到SM内的Shared Memory（下称SMEM）中用于计算，计算后再搬回GMEM中。
-</div>
-<div class="card-attribution card-text-small start">
-<div class="listing-author">
-
-</div>
-</div>
-</div>
-</div></a>
-</div>
-<div class="g-col-1" data-index="6" data-listing-file-modified-sort="1764775672762" data-listing-reading-time-sort="1" data-listing-word-count-sort="46">
-<a href="./posts/计算机顶会研究趋势演变/计算机顶会研究趋势演变.html" class="quarto-grid-link">
-<div class="quarto-grid-item card h-100 card-left">
-<p class="card-img-top"><img src="posts/计算机顶会研究趋势演变/image/image_X1PkL8blhF.png" style="height: 150px;"  class="thumbnail-image card-img"/></p>
-<div class="card-body post-contents">
-<h5 class="no-anchor card-title listing-title">
-计算机顶会研究新趋势
-</h5>
-<div class="card-text listing-description delink">
-存档两篇介绍计算机顶会ISCA研究方向趋势的文章：
-</div>
-<div class="card-attribution card-text-small start">
-<div class="listing-author">
-
-</div>
-</div>
-</div>
-</div></a>
-</div>
-<div class="g-col-1" data-index="7" data-listing-file-modified-sort="1764775672499" data-listing-reading-time-sort="7" data-listing-word-count-sort="1269">
-<a href="./posts/2024LLM系统论文集合/2024 LLM系统论文集合.html" class="quarto-grid-link">
+<div class="g-col-1" data-index="0" data-listing-file-modified-sort="1798550283370" data-listing-reading-time-sort="7" data-listing-word-count-sort="1269">
+<a href="./posts/2024LLM系统论文集合/2024 LLM系统论文集合.html" class="quarto-grid-link no-external-icon">
 <div class="quarto-grid-item card h-100 card-left">
 <div class="listing-item-img-placeholder card-img-top" style="height: 150px;">&nbsp;</div>
 <div class="card-body post-contents">
 <h5 class="no-anchor card-title listing-title">
 2024 LLM系统论文集合
 </h5>
-<div class="card-text listing-description delink">
+<div class="card-text listing-description">
 readlist · 目录
 </div>
 <div class="card-attribution card-text-small start">
@@ -359,16 +227,16 @@ readlist · 目录
 </div>
 </div></a>
 </div>
-<div class="g-col-1" data-index="8" data-listing-file-modified-sort="1764775672536" data-listing-reading-time-sort="11" data-listing-word-count-sort="2097">
-<a href="./posts/gdb集合/GDB命令集合.html" class="quarto-grid-link">
+<div class="g-col-1" data-index="1" data-listing-file-modified-sort="1798550283598" data-listing-reading-time-sort="1" data-listing-word-count-sort="46">
+<a href="./posts/计算机顶会研究趋势演变/计算机顶会研究趋势演变.html" class="quarto-grid-link no-external-icon">
 <div class="quarto-grid-item card h-100 card-left">
-<div class="listing-item-img-placeholder card-img-top" style="height: 150px;">&nbsp;</div>
+<p class="card-img-top"><img loading='lazy' src="posts/计算机顶会研究趋势演变/image/image_X1PkL8blhF.png" style="height: 150px;"  class="thumbnail-image card-img"/></p>
 <div class="card-body post-contents">
 <h5 class="no-anchor card-title listing-title">
-GDB命令集合
+计算机顶会研究新趋势
 </h5>
-<div class="card-text listing-description delink">
-Visualgdb Reference
+<div class="card-text listing-description">
+存档两篇介绍计算机顶会ISCA研究方向趋势的文章：
 </div>
 <div class="card-attribution card-text-small start">
 <div class="listing-author">
@@ -378,15 +246,53 @@ Visualgdb Reference
 </div>
 </div></a>
 </div>
-<div class="g-col-1" data-index="9" data-listing-file-modified-sort="1764775672505" data-listing-reading-time-sort="4" data-listing-word-count-sort="744">
-<a href="./posts/Linux内核设备与模块/Linux 内核设备和模块.html" class="quarto-grid-link">
+<div class="g-col-1" data-index="2" data-listing-file-modified-sort="1798550283375" data-listing-reading-time-sort="5" data-listing-word-count-sort="864">
+<a href="./posts/NVIDIA历代芯片架构简述/NVIDIA历代芯片架构简述.html" class="quarto-grid-link no-external-icon">
+<div class="quarto-grid-item card h-100 card-left">
+<p class="card-img-top"><img loading='lazy' src="posts/NVIDIA历代芯片架构简述/image/image_lNeU_pubJY.png" style="height: 150px;"  class="thumbnail-image card-img"/></p>
+<div class="card-body post-contents">
+<h5 class="no-anchor card-title listing-title">
+NVIDIA历代芯片架构简述
+</h5>
+<div class="card-text listing-description">
+1999 年，英伟达发明了 GPU（graphics processing unit），英伟达 GPU 从 Fermi 到 Blackwell 共 9 代架构，时间跨度从 2010 年至 2024…
+</div>
+<div class="card-attribution card-text-small start">
+<div class="listing-author">
+
+</div>
+</div>
+</div>
+</div></a>
+</div>
+<div class="g-col-1" data-index="3" data-listing-file-modified-sort="1798550283405" data-listing-reading-time-sort="2" data-listing-word-count-sort="252">
+<a href="./posts/vLLM：V0到V1的核心升级/vLLM从V0到V1的核心升级.html" class="quarto-grid-link no-external-icon">
+<div class="quarto-grid-item card h-100 card-left">
+<p class="card-img-top"><img loading='lazy' src="posts/vLLM：V0到V1的核心升级/image/image_rzhCHyCOcw.png" style="height: 150px;"  class="thumbnail-image card-img"/></p>
+<div class="card-body post-contents">
+<h5 class="no-anchor card-title listing-title">
+vLLM从V0到V1的核心升级
+</h5>
+<div class="card-text listing-description">
+vLLM在V1版本上进行了较大的代码重构，本文将分析架构演进的内容与原因。
+</div>
+<div class="card-attribution card-text-small start">
+<div class="listing-author">
+
+</div>
+</div>
+</div>
+</div></a>
+</div>
+<div class="g-col-1" data-index="4" data-listing-file-modified-sort="1798550283375" data-listing-reading-time-sort="4" data-listing-word-count-sort="744">
+<a href="./posts/Linux内核设备与模块/Linux 内核设备和模块.html" class="quarto-grid-link no-external-icon">
 <div class="quarto-grid-item card h-100 card-left">
 <div class="listing-item-img-placeholder card-img-top" style="height: 150px;">&nbsp;</div>
 <div class="card-body post-contents">
 <h5 class="no-anchor card-title listing-title">
 Linux 内核设备和模块
 </h5>
-<div class="card-text listing-description delink">
+<div class="card-text listing-description">
 在 Linux 以及所有 Unix 系统中，设备被分为以下三种类型：
 </div>
 <div class="card-attribution card-text-small start">
@@ -397,10 +303,198 @@ Linux 内核设备和模块
 </div>
 </div></a>
 </div>
-<div class="g-col-1" data-index="10" data-categories="TGludXglMkNWRklP" data-listing-date-sort="1736553600000" data-listing-file-modified-sort="1764775672521" data-listing-date-modified-sort="NaN" data-listing-reading-time-sort="4" data-listing-word-count-sort="648">
-<a href="./posts/VFIO概述/VFIO概述.html" class="quarto-grid-link">
+<div class="g-col-1" data-index="5" data-listing-file-modified-sort="1798550283401" data-listing-reading-time-sort="11" data-listing-word-count-sort="2097">
+<a href="./posts/gdb集合/GDB命令集合.html" class="quarto-grid-link no-external-icon">
 <div class="quarto-grid-item card h-100 card-left">
-<p class="card-img-top"><img src="posts/VFIO概述/image/image_og6ximjHPR.png" style="height: 150px;"  class="thumbnail-image card-img"/></p>
+<div class="listing-item-img-placeholder card-img-top" style="height: 150px;">&nbsp;</div>
+<div class="card-body post-contents">
+<h5 class="no-anchor card-title listing-title">
+GDB命令集合
+</h5>
+<div class="card-text listing-description">
+Visualgdb Reference
+</div>
+<div class="card-attribution card-text-small start">
+<div class="listing-author">
+
+</div>
+</div>
+</div>
+</div></a>
+</div>
+<div class="g-col-1" data-index="6" data-listing-file-modified-sort="1798550283374" data-listing-reading-time-sort="5" data-listing-word-count-sort="978">
+<a href="./posts/CUDA异步拷贝的隐式同步机制/CUDA异步拷贝的隐式同步机制.html" class="quarto-grid-link no-external-icon">
+<div class="quarto-grid-item card h-100 card-left">
+<p class="card-img-top"><img loading='lazy' src="posts/CUDA异步拷贝的隐式同步机制/image/image_oZoOPz4aJG.png" style="height: 150px;"  class="thumbnail-image card-img"/></p>
+<div class="card-body post-contents">
+<h5 class="no-anchor card-title listing-title">
+CUDA异步拷贝的隐式同步机制
+</h5>
+<div class="card-text listing-description">
+cudaMemcpyAsync 是 CUDA 运行时 API 中一个非常重要的函数，用于在主机（Host）和设备（Device）之间异步地复制内存数据。与同步版本 cudaMemcpy 不同，cudaMemcpyAsync 可以在不阻塞主机线程的情况下启动数据传输，从而实现计算与数据传输的重叠（overlap），提升程序整体性能。
+</div>
+<div class="card-attribution card-text-small start">
+<div class="listing-author">
+
+</div>
+</div>
+</div>
+</div></a>
+</div>
+<div class="g-col-1" data-index="7" data-listing-file-modified-sort="1798550283381" data-listing-reading-time-sort="4" data-listing-word-count-sort="701">
+<a href="./posts/TMA异步单元分析/TMA异步单元分析.html" class="quarto-grid-link no-external-icon">
+<div class="quarto-grid-item card h-100 card-left">
+<p class="card-img-top"><img loading='lazy' src="posts/TMA异步单元分析/image/5b27d6abfcb67871230c55dc209a2e9e_7IuOjj8Lgm.png" style="height: 150px;"  class="thumbnail-image card-img"/></p>
+<div class="card-body post-contents">
+<h5 class="no-anchor card-title listing-title">
+TMA异步单元分析
+</h5>
+<div class="card-text listing-description">
+GPU中，数据储存在Global Memory（一般为HBM，下称GMEM），计算单元（CUDA core/ Tensor core）位于SM中，数据需要搬运到SM内的Shared Memory（下称SMEM）中用于计算，计算后再搬回GMEM中。
+</div>
+<div class="card-attribution card-text-small start">
+<div class="listing-author">
+
+</div>
+</div>
+</div>
+</div></a>
+</div>
+<div class="g-col-1" data-index="8" data-listing-file-modified-sort="1798550283596" data-listing-reading-time-sort="6" data-listing-word-count-sort="1119">
+<a href="./posts/死锁活锁饥饿/Deadlock-Livelock-Starvation.html" class="quarto-grid-link no-external-icon">
+<div class="quarto-grid-item card h-100 card-left">
+<div class="listing-item-img-placeholder card-img-top" style="height: 150px;">&nbsp;</div>
+<div class="card-body post-contents">
+<h5 class="no-anchor card-title listing-title">
+Deadlock-Livelock-Starvation
+</h5>
+<div class="card-text listing-description">
+In a multiprogramming environment, more than one process may compete for a finite set of resources. If a process requests for a resource and the resource is not presently…
+</div>
+<div class="card-attribution card-text-small start">
+<div class="listing-author">
+
+</div>
+</div>
+</div>
+</div></a>
+</div>
+<div class="g-col-1" data-index="9" data-listing-file-modified-sort="1798550283381" data-listing-reading-time-sort="9" data-listing-word-count-sort="1603">
+<a href="./posts/PD分离架构简述/prefill-decode-p-d-disaggregated-architectures.html" class="quarto-grid-link no-external-icon">
+<div class="quarto-grid-item card h-100 card-left">
+<div class="listing-item-img-placeholder card-img-top" style="height: 150px;">&nbsp;</div>
+<div class="card-body post-contents">
+<h5 class="no-anchor card-title listing-title">
+Prefill-Decode Disaggregated Architectures
+</h5>
+<div class="card-text listing-description">
+Prefill-Decode (P/D) Disaggregated Architectures constitute a leading paradigm for optimizing large language model (LLM) inference at scale. By decoupling the…
+</div>
+<div class="card-attribution card-text-small start">
+<div class="listing-author">
+
+</div>
+</div>
+</div>
+</div></a>
+</div>
+<div class="g-col-1" data-index="10" data-categories="QUklMjAlRTclQjMlQkIlRTclQkIlOUYlMkNHUFUlMkMlRTYlODAlQTclRTglODMlQkQlRTQlQkMlOTglRTUlOEMlOTY=" data-listing-date-sort="1798502400000" data-listing-file-modified-sort="1798550283400" data-listing-date-modified-sort="NaN" data-listing-reading-time-sort="14" data-listing-word-count-sort="2784">
+<a href="./posts/ai-sys-perf-eng-3/index.html" class="quarto-grid-link no-external-icon">
+<div class="quarto-grid-item card h-100 card-left">
+<div class="listing-item-img-placeholder card-img-top" style="height: 150px;">&nbsp;</div>
+<div class="card-body post-contents">
+<h5 class="no-anchor card-title listing-title">
+AI 系统性能工程（3）
+</h5>
+<div class="listing-categories">
+
+<div class="listing-category" onclick="window.quartoListingCategory('QUklMjAlRTclQjMlQkIlRTclQkIlOUY='); return false;">AI 系统</div>
+
+<div class="listing-category" onclick="window.quartoListingCategory('R1BV'); return false;">GPU</div>
+
+<div class="listing-category" onclick="window.quartoListingCategory('JUU2JTgwJUE3JUU4JTgzJUJEJUU0JUJDJTk4JUU1JThDJTk2'); return false;">性能优化</div>
+
+</div>
+<div class="card-text listing-description">
+原文：Zerohertz，AI Systems Performance Engineering (3)。本文是作者的读书笔记译文，不是书籍原文。
+</div>
+<div class="card-attribution card-text-small justify">
+<div class="listing-author">
+Zerohertz（原文）
+</div>
+<div class="listing-date">
+Dec 29, 2026
+</div>
+</div>
+</div>
+</div></a>
+</div>
+<div class="g-col-1" data-index="11" data-categories="QUklMjAlRTclQjMlQkIlRTclQkIlOUYlMkNHUFUlMkMlRTYlODAlQTclRTglODMlQkQlRTQlQkMlOTglRTUlOEMlOTY=" data-listing-date-sort="1798502400000" data-listing-file-modified-sort="1798550283400" data-listing-date-modified-sort="NaN" data-listing-reading-time-sort="11" data-listing-word-count-sort="2106">
+<a href="./posts/ai-sys-perf-eng-2/index.html" class="quarto-grid-link no-external-icon">
+<div class="quarto-grid-item card h-100 card-left">
+<div class="listing-item-img-placeholder card-img-top" style="height: 150px;">&nbsp;</div>
+<div class="card-body post-contents">
+<h5 class="no-anchor card-title listing-title">
+AI 系统性能工程（2）
+</h5>
+<div class="listing-categories">
+
+<div class="listing-category" onclick="window.quartoListingCategory('QUklMjAlRTclQjMlQkIlRTclQkIlOUY='); return false;">AI 系统</div>
+
+<div class="listing-category" onclick="window.quartoListingCategory('R1BV'); return false;">GPU</div>
+
+<div class="listing-category" onclick="window.quartoListingCategory('JUU2JTgwJUE3JUU4JTgzJUJEJUU0JUJDJTk4JUU1JThDJTk2'); return false;">性能优化</div>
+
+</div>
+<div class="card-text listing-description">
+原文：Zerohertz，AI Systems Performance Engineering (2)。本文是作者的读书笔记译文，不是书籍原文。
+</div>
+<div class="card-attribution card-text-small justify">
+<div class="listing-author">
+Zerohertz（原文）
+</div>
+<div class="listing-date">
+Dec 29, 2026
+</div>
+</div>
+</div>
+</div></a>
+</div>
+<div class="g-col-1" data-index="12" data-categories="QUklMjAlRTclQjMlQkIlRTclQkIlOUYlMkNHUFUlMkMlRTYlODAlQTclRTglODMlQkQlRTQlQkMlOTglRTUlOEMlOTY=" data-listing-date-sort="1798502400000" data-listing-file-modified-sort="1798550283400" data-listing-date-modified-sort="NaN" data-listing-reading-time-sort="16" data-listing-word-count-sort="3065">
+<a href="./posts/ai-sys-perf-eng-1/index.html" class="quarto-grid-link no-external-icon">
+<div class="quarto-grid-item card h-100 card-left">
+<div class="listing-item-img-placeholder card-img-top" style="height: 150px;">&nbsp;</div>
+<div class="card-body post-contents">
+<h5 class="no-anchor card-title listing-title">
+AI 系统性能工程（1）
+</h5>
+<div class="listing-categories">
+
+<div class="listing-category" onclick="window.quartoListingCategory('QUklMjAlRTclQjMlQkIlRTclQkIlOUY='); return false;">AI 系统</div>
+
+<div class="listing-category" onclick="window.quartoListingCategory('R1BV'); return false;">GPU</div>
+
+<div class="listing-category" onclick="window.quartoListingCategory('JUU2JTgwJUE3JUU4JTgzJUJEJUU0JUJDJTk4JUU1JThDJTk2'); return false;">性能优化</div>
+
+</div>
+<div class="card-text listing-description">
+原文：Zerohertz，AI Systems Performance Engineering (1)。
+</div>
+<div class="card-attribution card-text-small justify">
+<div class="listing-author">
+Zerohertz（原文）
+</div>
+<div class="listing-date">
+Dec 29, 2026
+</div>
+</div>
+</div>
+</div></a>
+</div>
+<div class="g-col-1" data-index="13" data-categories="TGludXglMkNWRklP" data-listing-date-sort="1736553600000" data-listing-file-modified-sort="1798550283388" data-listing-date-modified-sort="NaN" data-listing-reading-time-sort="4" data-listing-word-count-sort="648">
+<a href="./posts/VFIO概述/VFIO概述.html" class="quarto-grid-link no-external-icon">
+<div class="quarto-grid-item card h-100 card-left">
+<p class="card-img-top"><img loading='lazy' src="posts/VFIO概述/image/image_og6ximjHPR.png" style="height: 150px;"  class="thumbnail-image card-img"/></p>
 <div class="card-body post-contents">
 <h5 class="no-anchor card-title listing-title">
 VFIO Description
@@ -412,7 +506,7 @@ VFIO Description
 <div class="listing-category" onclick="window.quartoListingCategory('VkZJTw=='); return false;">VFIO</div>
 
 </div>
-<div class="card-text listing-description delink">
+<div class="card-text listing-description">
 在开始之前我们先要说一个东西就是 DMA，直接让设备访问内存，可以不通过 CPU 搬运数据。
 </div>
 <div class="card-attribution card-text-small justify">
@@ -426,10 +520,10 @@ Jan 11, 2025
 </div>
 </div></a>
 </div>
-<div class="g-col-1" data-index="11" data-categories="bmV3cyUyQ2NvZGUlMkNhbmFseXNpcw==" data-listing-date-sort="1696204800000" data-listing-file-modified-sort="1764775672760" data-listing-date-modified-sort="NaN" data-listing-reading-time-sort="29" data-listing-word-count-sort="5714">
-<a href="./posts/数据结构与算法/数据结构与算法.html" class="quarto-grid-link">
+<div class="g-col-1" data-index="14" data-categories="bmV3cyUyQ2NvZGUlMkNhbmFseXNpcw==" data-listing-date-sort="1696204800000" data-listing-file-modified-sort="1798550283596" data-listing-date-modified-sort="NaN" data-listing-reading-time-sort="29" data-listing-word-count-sort="5714">
+<a href="./posts/数据结构与算法/数据结构与算法.html" class="quarto-grid-link no-external-icon">
 <div class="quarto-grid-item card h-100 card-left">
-<p class="card-img-top"><img src="posts/数据结构与算法/image/image_UqHOby5CGV.png" style="height: 150px;"  class="thumbnail-image card-img"/></p>
+<p class="card-img-top"><img loading='lazy' src="posts/数据结构与算法/image/image_UqHOby5CGV.png" style="height: 150px;"  class="thumbnail-image card-img"/></p>
 <div class="card-body post-contents">
 <h5 class="no-anchor card-title listing-title">
 数据结构与算法
@@ -443,7 +537,7 @@ Jan 11, 2025
 <div class="listing-category" onclick="window.quartoListingCategory('YW5hbHlzaXM='); return false;">analysis</div>
 
 </div>
-<div class="card-text listing-description delink">
+<div class="card-text listing-description">
 The physical layer of a computer system is responsible for the actual storage and retrieval of data in electronic or magnetic form. Memory in the physical layer is organized…
 </div>
 <div class="card-attribution card-text-small justify">
@@ -457,39 +551,8 @@ Oct 2, 2023
 </div>
 </div></a>
 </div>
-<div class="g-col-1" data-index="12" data-categories="bmV3cyUyQ2NvZGUlMkNhbmFseXNpcw==" data-listing-date-sort="1675641600000" data-listing-file-modified-sort="1764775672505" data-listing-date-modified-sort="NaN" data-listing-reading-time-sort="2" data-listing-word-count-sort="268">
-<a href="./posts/CS6.175/index.html" class="quarto-grid-link">
-<div class="quarto-grid-item card h-100 card-left">
-<p class="card-img-top"><img src="posts/CS6.175/MSI.png" style="height: 150px;"  class="thumbnail-image card-img"/></p>
-<div class="card-body post-contents">
-<h5 class="no-anchor card-title listing-title">
-CS6.175
-</h5>
-<div class="listing-categories">
-
-<div class="listing-category" onclick="window.quartoListingCategory('bmV3cw=='); return false;">news</div>
-
-<div class="listing-category" onclick="window.quartoListingCategory('Y29kZQ=='); return false;">code</div>
-
-<div class="listing-category" onclick="window.quartoListingCategory('YW5hbHlzaXM='); return false;">analysis</div>
-
-</div>
-<div class="card-text listing-description delink">
-Lab4要求实现4种不同的FIFO，这些FIFO可以从不同程度上实现并发,也就是实现enqueue和dequeue方法。
-</div>
-<div class="card-attribution card-text-small justify">
-<div class="listing-author">
-fywc
-</div>
-<div class="listing-date">
-Feb 6, 2023
-</div>
-</div>
-</div>
-</div></a>
-</div>
-<div class="g-col-1" data-index="13" data-categories="bmV3cyUyQ2NvZGUlMkNhbmFseXNpcw==" data-listing-date-sort="1675641600000" data-listing-file-modified-sort="1764775672536" data-listing-date-modified-sort="NaN" data-listing-reading-time-sort="1" data-listing-word-count-sort="7">
-<a href="./posts/post-with-code/index.html" class="quarto-grid-link">
+<div class="g-col-1" data-index="15" data-categories="bmV3cyUyQ2NvZGUlMkNhbmFseXNpcw==" data-listing-date-sort="1675641600000" data-listing-file-modified-sort="1798550283402" data-listing-date-modified-sort="NaN" data-listing-reading-time-sort="1" data-listing-word-count-sort="7">
+<a href="./posts/post-with-code/index.html" class="quarto-grid-link no-external-icon">
 <div class="quarto-grid-item card h-100 card-left">
 <p class="card-img-top">
 <img loading="lazy" src="./posts/post-with-code/image.jpg" class="thumbnail-image card-img" style="height: 150px;">
@@ -507,7 +570,7 @@ Post With Code
 <div class="listing-category" onclick="window.quartoListingCategory('YW5hbHlzaXM='); return false;">analysis</div>
 
 </div>
-<div class="card-text listing-description delink">
+<div class="card-text listing-description">
 This is a post with executable code.
 </div>
 <div class="card-attribution card-text-small justify">
@@ -521,8 +584,8 @@ Feb 6, 2023
 </div>
 </div></a>
 </div>
-<div class="g-col-1" data-index="14" data-categories="bmV3cyUyQ2NvZGUlMkNhbmFseXNpcw==" data-listing-date-sort="1675641600000" data-listing-file-modified-sort="1764775672513" data-listing-date-modified-sort="NaN" data-listing-reading-time-sort="1" data-listing-word-count-sort="116">
-<a href="./posts/RookieCore/index.html" class="quarto-grid-link">
+<div class="g-col-1" data-index="16" data-categories="bmV3cyUyQ2NvZGUlMkNhbmFseXNpcw==" data-listing-date-sort="1675641600000" data-listing-file-modified-sort="1798550283381" data-listing-date-modified-sort="NaN" data-listing-reading-time-sort="1" data-listing-word-count-sort="116">
+<a href="./posts/RookieCore/index.html" class="quarto-grid-link no-external-icon">
 <div class="quarto-grid-item card h-100 card-left">
 <div class="listing-item-img-placeholder card-img-top" style="height: 150px;">&nbsp;</div>
 <div class="card-body post-contents">
@@ -538,7 +601,7 @@ RookieCore
 <div class="listing-category" onclick="window.quartoListingCategory('YW5hbHlzaXM='); return false;">analysis</div>
 
 </div>
-<div class="card-text listing-description delink">
+<div class="card-text listing-description">
 RookieCore 是一款简单的开源RISC-V处理器，采用三级流水:取指、译码、执行。 This is a post with executable code.
 </div>
 <div class="card-attribution card-text-small justify">
@@ -552,8 +615,39 @@ Feb 6, 2023
 </div>
 </div></a>
 </div>
-<div class="g-col-1" data-index="15" data-categories="bmV3cw==" data-listing-date-sort="1675382400000" data-listing-file-modified-sort="1764775672762" data-listing-date-modified-sort="NaN" data-listing-reading-time-sort="1" data-listing-word-count-sort="24">
-<a href="./posts/软硬件协同迷思/软硬件协同迷思.html" class="quarto-grid-link">
+<div class="g-col-1" data-index="17" data-categories="bmV3cyUyQ2NvZGUlMkNhbmFseXNpcw==" data-listing-date-sort="1675641600000" data-listing-file-modified-sort="1798550283374" data-listing-date-modified-sort="NaN" data-listing-reading-time-sort="2" data-listing-word-count-sort="268">
+<a href="./posts/CS6.175/index.html" class="quarto-grid-link no-external-icon">
+<div class="quarto-grid-item card h-100 card-left">
+<p class="card-img-top"><img loading='lazy' src="posts/CS6.175/MSI.png" style="height: 150px;"  class="thumbnail-image card-img"/></p>
+<div class="card-body post-contents">
+<h5 class="no-anchor card-title listing-title">
+CS6.175
+</h5>
+<div class="listing-categories">
+
+<div class="listing-category" onclick="window.quartoListingCategory('bmV3cw=='); return false;">news</div>
+
+<div class="listing-category" onclick="window.quartoListingCategory('Y29kZQ=='); return false;">code</div>
+
+<div class="listing-category" onclick="window.quartoListingCategory('YW5hbHlzaXM='); return false;">analysis</div>
+
+</div>
+<div class="card-text listing-description">
+Lab4要求实现4种不同的FIFO，这些FIFO可以从不同程度上实现并发,也就是实现enqueue和dequeue方法。
+</div>
+<div class="card-attribution card-text-small justify">
+<div class="listing-author">
+fywc
+</div>
+<div class="listing-date">
+Feb 6, 2023
+</div>
+</div>
+</div>
+</div></a>
+</div>
+<div class="g-col-1" data-index="18" data-categories="bmV3cw==" data-listing-date-sort="1675382400000" data-listing-file-modified-sort="1798550283598" data-listing-date-modified-sort="NaN" data-listing-reading-time-sort="1" data-listing-word-count-sort="24">
+<a href="./posts/软硬件协同迷思/软硬件协同迷思.html" class="quarto-grid-link no-external-icon">
 <div class="quarto-grid-item card h-100 card-left">
 <div class="listing-item-img-placeholder card-img-top" style="height: 150px;">&nbsp;</div>
 <div class="card-body post-contents">
@@ -565,7 +659,7 @@ Welcome To My Blog
 <div class="listing-category" onclick="window.quartoListingCategory('bmV3cw=='); return false;">news</div>
 
 </div>
-<div class="card-text listing-description delink">
+<div class="card-text listing-description">
 最初的出发点是用自动调优在软件性能优化和硬件设计间建立直接联系，与传统自动调优不同的是，这要基于一些硬件设计参数去建模，并计算程序性能，而不是用真机或机器学习的黑盒模型，因为这样才能获得硬件设计参数的直接反馈，例如哪些参数组合是均衡的，哪些存在瓶颈且瓶颈在哪。
 </div>
 <div class="card-attribution card-text-small justify">
@@ -579,10 +673,10 @@ Feb 3, 2023
 </div>
 </div></a>
 </div>
-<div class="g-col-1" data-index="16" data-categories="bmV3cw==" data-listing-date-sort="1675382400000" data-listing-file-modified-sort="1764775672541" data-listing-date-modified-sort="NaN" data-listing-reading-time-sort="1" data-listing-word-count-sort="32">
-<a href="./posts/welcome/index.html" class="quarto-grid-link">
+<div class="g-col-1" data-index="19" data-categories="bmV3cw==" data-listing-date-sort="1675382400000" data-listing-file-modified-sort="1798550283405" data-listing-date-modified-sort="NaN" data-listing-reading-time-sort="1" data-listing-word-count-sort="32">
+<a href="./posts/welcome/index.html" class="quarto-grid-link no-external-icon">
 <div class="quarto-grid-item card h-100 card-left">
-<p class="card-img-top"><img src="posts/welcome/thumbnail.jpg" style="height: 150px;"  class="thumbnail-image card-img"/></p>
+<p class="card-img-top"><img loading='lazy' data-src="posts/welcome/thumbnail.jpg" style="height: 150px;"  class="thumbnail-image card-img"/></p>
 <div class="card-body post-contents">
 <h5 class="no-anchor card-title listing-title">
 Welcome To My Blog
@@ -592,7 +686,7 @@ Welcome To My Blog
 <div class="listing-category" onclick="window.quartoListingCategory('bmV3cw=='); return false;">news</div>
 
 </div>
-<div class="card-text listing-description delink">
+<div class="card-text listing-description">
 This is the first post in a Quarto blog. Welcome!
 </div>
 <div class="card-attribution card-text-small justify">
@@ -608,6 +702,9 @@ Feb 3, 2023
 </div>
 </div>
 <div class="listing-no-matching d-none">No matching items</div>
+<nav id="listing-pagination" class="listing-pagination" aria-label="Page Navigation">
+  <ul class="pagination"></ul>
+</nav>
 </div></main> <!-- /main -->
 <script id="quarto-html-after-body" type="application/javascript">
   window.document.addEventListener("DOMContentLoaded", function (event) {
@@ -687,7 +784,8 @@ Feb 3, 2023
           return filterRegex.test(href) || localhostRegex.test(href) || mailtoRegex.test(href);
       }
       // Inspect non-navigation links and adorn them if external
-     var links = window.document.querySelectorAll('a[href]:not(.nav-link):not(.navbar-brand):not(.toc-action):not(.sidebar-link):not(.sidebar-item-toggle):not(.pagination-link):not(.no-external):not([aria-hidden]):not(.dropdown-item):not(.quarto-navigation-tool):not(.about-link)');
+      window.quartoDecorateExternalLinks = function (root) {
+     var links = (root || window.document).querySelectorAll('a[href]:not(.nav-link):not(.navbar-brand):not(.toc-action):not(.sidebar-link):not(.sidebar-item-toggle):not(.pagination-link):not(.no-external):not([aria-hidden]):not(.dropdown-item):not(.quarto-navigation-tool):not(.about-link)');
       for (var i=0; i<links.length; i++) {
         const link = links[i];
         if (!isInternal(link.href)) {
@@ -696,8 +794,69 @@ Feb 3, 2023
           if (link.dataset.originalHref !== undefined) {
             link.href = link.dataset.originalHref;
           }
+          if (!link.classList.contains('no-external-icon')) {
+          }
         }
       }
+      };
+      window.quartoDecorateExternalLinks(window.document);
+    // Esc closes the popup (WCAG 1.4.13) and focus leaving both trigger and
+    // popup closes it (WCAG 2.4.11); tippy handles neither for interactive popups.
+    const hideOnEscAndFocusOut = {
+      name: 'hideOnEscAndFocusOut',
+      defaultValue: true,
+      fn(instance) {
+        const dismiss = () => {
+          // A show scheduled by the trigger delay would otherwise reopen it
+          instance.clearDelayTimeouts();
+          instance.hide();
+        };
+        const onKeyDown = (event) => {
+          if (event.key !== 'Escape') {
+            return;
+          }
+          // Keep Esc from also reaching page handlers (e.g. reveal.js overview),
+          // except an open reveal.js slide menu, which Esc should close too.
+          // The menu handles keys only when its keyboard option is on.
+          const menuHandlesEsc = window.Reveal?.getPlugin?.('menu')?.isOpen() &&
+            window.Reveal.getConfig().menu?.keyboard !== false;
+          if (!menuHandlesEsc) {
+            event.stopPropagation();
+          }
+          if (instance.popper.contains(window.document.activeElement)) {
+            // Disabled while refocusing so the focus trigger does not reopen it
+            instance.disable();
+            instance.reference.focus();
+            instance.enable();
+          }
+          dismiss();
+        };
+        const onFocusOut = (event) => {
+          const target = event.relatedTarget;
+          if (target && !instance.reference.contains(target) &&
+              !instance.popper.contains(target)) {
+            dismiss();
+          }
+        };
+        // On the trigger too: a click trigger (code-annotations: select) has no
+        // blur handling. Attached for the instance's lifetime so leaving the
+        // trigger also cancels a show still pending on the trigger delay.
+        instance.reference.addEventListener('focusout', onFocusOut);
+        return {
+          onShow() {
+            window.document.addEventListener('keydown', onKeyDown, true);
+            instance.popper.addEventListener('focusout', onFocusOut);
+          },
+          onHide() {
+            window.document.removeEventListener('keydown', onKeyDown, true);
+            instance.popper.removeEventListener('focusout', onFocusOut);
+          },
+          onDestroy() {
+            instance.reference.removeEventListener('focusout', onFocusOut);
+          },
+        };
+      },
+    };
     function tippyHover(el, contentFn, onTriggerFn, onUntriggerFn) {
       const config = {
         allowHTML: true,
@@ -711,6 +870,7 @@ Feb 3, 2023
         interactiveBorder: 10,
         theme: 'quarto',
         placement: 'bottom-start',
+        plugins: [hideOnEscAndFocusOut],
       };
       if (contentFn) {
         config.content = contentFn;
@@ -873,44 +1033,54 @@ Feb 3, 2023
           const lineIds = lines.map((line) => {
             return targetCell + "-" + line;
           })
-          let top = null;
-          let height = null;
-          let parent = null;
+          // Each band is positioned against its own containing block, which is
+          // not the offsetParent of the lines, so place it from client rects.
+          const placeBand = (band, firstEl, lastEl, codeBlock) => {
+            const container = band.offsetParent;
+            if (container === null) {
+              return;
+            }
+            const containerRect = container.getBoundingClientRect();
+            // Reveal.js scales slides with a transform, so convert client
+            // pixels back to the CSS pixels of the container.
+            const scale = containerRect.height / container.offsetHeight || 1;
+            const firstRect = firstEl.getBoundingClientRect();
+            const lastRect = lastEl.getBoundingClientRect();
+            const top = (firstRect.top - containerRect.top) / scale - container.clientTop + container.scrollTop;
+            const height = (lastRect.bottom - firstRect.top) / scale;
+            band.style.top = top - 2 + "px";
+            band.style.height = height + 4 + "px";
+            if (codeBlock) {
+              // Without the copy button wrapper, the containing block is wider
+              // than the code block, so span the code block explicitly.
+              const blockRect = codeBlock.getBoundingClientRect();
+              band.style.left = (blockRect.left - containerRect.left) / scale - container.clientLeft + container.scrollLeft + "px";
+              band.style.width = blockRect.width / scale + "px";
+            }
+          };
           if (lineIds.length > 0) {
-              //compute the position of the single el (top and bottom and make a div)
-              const el = window.document.getElementById(lineIds[0]);
-              top = el.offsetTop;
-              height = el.offsetHeight;
-              parent = el.parentElement.parentElement;
-            if (lineIds.length > 1) {
-              const lastEl = window.document.getElementById(lineIds[lineIds.length - 1]);
-              const bottom = lastEl.offsetTop + lastEl.offsetHeight;
-              height = bottom - top;
+            const el = window.document.getElementById(lineIds[0]);
+            const lastEl = window.document.getElementById(lineIds[lineIds.length - 1]);
+            const parent = el.parentElement.parentElement;
+            // cook up a div (if necessary) and position it
+            let div = window.document.getElementById("code-annotation-line-highlight");
+            if (div === null) {
+              div = window.document.createElement("div");
+              div.setAttribute("id", "code-annotation-line-highlight");
+              div.style.position = 'absolute';
+              parent.appendChild(div);
             }
-            if (top !== null && height !== null && parent !== null) {
-              // cook up a div (if necessary) and position it 
-              let div = window.document.getElementById("code-annotation-line-highlight");
-              if (div === null) {
-                div = window.document.createElement("div");
-                div.setAttribute("id", "code-annotation-line-highlight");
-                div.style.position = 'absolute';
-                parent.appendChild(div);
-              }
-              div.style.top = top - 2 + "px";
-              div.style.height = height + 4 + "px";
-              div.style.left = 0;
-              let gutterDiv = window.document.getElementById("code-annotation-line-highlight-gutter");
-              if (gutterDiv === null) {
-                gutterDiv = window.document.createElement("div");
-                gutterDiv.setAttribute("id", "code-annotation-line-highlight-gutter");
-                gutterDiv.style.position = 'absolute';
-                const codeCell = window.document.getElementById(targetCell);
-                const gutter = codeCell.querySelector('.code-annotation-gutter');
-                gutter.appendChild(gutterDiv);
-              }
-              gutterDiv.style.top = top - 2 + "px";
-              gutterDiv.style.height = height + 4 + "px";
+            placeBand(div, el, lastEl, parent.closest("div.sourceCode") || parent);
+            let gutterDiv = window.document.getElementById("code-annotation-line-highlight-gutter");
+            if (gutterDiv === null) {
+              gutterDiv = window.document.createElement("div");
+              gutterDiv.setAttribute("id", "code-annotation-line-highlight-gutter");
+              gutterDiv.style.position = 'absolute';
+              const codeCell = window.document.getElementById(targetCell);
+              const gutter = codeCell.querySelector('.code-annotation-gutter');
+              gutter.appendChild(gutterDiv);
             }
+            placeBand(gutterDiv, el, lastEl);
             selectedAnnoteEl = annoteEl;
           }
         };
@@ -1008,6 +1178,9 @@ Feb 3, 2023
       }
     }
   });
+  </script>
+  <script type="application/javascript">
+  window.quartoScrollableRegionsLabels = {"code":"Scrollable code","output":"Scrollable output"};
   </script>
 </div> <!-- /content -->
 
