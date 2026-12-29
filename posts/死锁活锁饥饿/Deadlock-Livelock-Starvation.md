@@ -1,4 +1,7 @@
-# Deadlock-Livelock-Starvation
+---
+title: "Deadlock-Livelock-Starvation"
+date: "2023-10-19"
+---
 
 ## 1. Introduction
 

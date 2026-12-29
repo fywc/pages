@@ -3,8 +3,11 @@ title: "fywc's Blog"
 theme: litera
 listing:
   contents: posts
-  sort: "date desc"
-  type: grid 
+  sort:
+    - "date desc"
+    - "title asc"
+  type: default
+  fields: [title, date]
   categories: true
   sort-ui: false
   filter-ui: false
